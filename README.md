@@ -75,6 +75,9 @@ On macOS, Linux, or WSL, use `npx` in place of `npx.cmd` and omit
 `cmd /d /c `. Pair and register in the same environment. Restart your agent
 and ask it to send something to Zas.
 
+For Cline or another MCP client that reads a JSON settings file, see
+[llms-install.md](llms-install.md).
+
 If a command is not recognized, install Node.js or the named agent's CLI and
 reopen the terminal. The first download needs internet access and may take a
 few minutes. Use `@latest` as shown so npm requests the published package
