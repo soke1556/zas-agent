@@ -8,7 +8,7 @@
 // No link is ever followed: a link (or junction) on the way to a guarded path
 // is itself the guarded entry, so a restore never writes through it.
 import {
-  closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, type Dirent,
+  closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, type Dirent,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
@@ -257,6 +257,30 @@ export function snapshot(root: string): Snapshot {
   return snap;
 }
 
+/** Writes a restored file without ever writing into a file that has a second
+ *  name. A job can leave a hard link to a file outside the project; writing
+ *  "in place" would then change that outside file. A file with one name is
+ *  kept (its mode and access list stay); any other is removed and made anew. */
+function writeFresh(full: string, bytes: Buffer): void {
+  const nofollow = constants.O_NOFOLLOW ?? 0;
+  let fd: number | null = null;
+  try {
+    fd = openSync(full, constants.O_WRONLY | nofollow);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) { closeSync(fd); fd = null; }
+  } catch {
+    // Not there, or not a plain file: made anew below.
+    if (fd !== null) { closeSync(fd); fd = null; }
+  }
+  if (fd === null) {
+    rmSync(full, { force: true });
+    fd = openSync(full, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | nofollow);
+  } else {
+    ftruncateSync(fd, 0);
+  }
+  try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
+}
+
 export function restore(root: string, before: Snapshot): GuardReport {
   const changed = new Set<string>();
   const failed = new Set<string>();
@@ -304,8 +328,7 @@ export function restore(root: string, before: Snapshot): GuardReport {
       if (realRoot === null || realpathSync.native(dirname(full)) !== join(realRoot, ...parts.slice(0, -1))) {
         throw new GuardError(`the way to ${path} left the project`);
       }
-      const fd = openSync(full, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0));
-      try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
+      writeFresh(full, bytes);
     } catch { failed.add(path); }
   }
   return { changed: [...changed].sort(), failed: [...failed].sort() };
