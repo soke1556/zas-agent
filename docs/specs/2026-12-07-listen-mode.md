@@ -364,7 +364,9 @@ Rules checked at start (the listener does not start if one fails):
   the git parts that can make git run code or read another place
   (`.git/config`, `.git/config.worktree`, `.git/commondir`,
   `.git/objects/info/alternates`, and everything under `.git/hooks`,
-  `.git/info` and `.git/worktrees`), everything under `.claude`, `.codex`,
+  `.git/info` and `.git/worktrees`; the same parts of every submodule git
+  folder under `.git/modules`, found by its `HEAD` file, without walking its
+  objects), everything under `.claude`, `.codex`,
   `.agents`, `.vscode`, `.idea` and `.husky`; and in any subfolder,
   `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.gitmodules`,
   `.gitattributes`, and a nested `.git` (the same git parts, or the `.git`
@@ -395,9 +397,10 @@ Rules checked at start (the listener does not start if one fails):
   `.git/config` with `core.fsmonitor`) can run code at the next `git status`,
   also in a read-only job. So when a restore reports any path in
   `not_restored`, or the second look finds a change, the listener records the
-  project in the state's `blocked` list (log `project_blocked`). Every later
-  job for that project, read-only included, is refused with
-  `project_blocked`. `listen` and `listen status` name blocked projects. A
+  project's real folder path in the state's `blocked` list (log
+  `project_blocked`). Every later job, read-only included, whose project
+  folder is that folder, sits inside it or holds it is refused with
+  `project_blocked`, whatever project name it uses. `listen` and `listen status` name blocked projects. A
   person checks the project by hand, stops the listener, and runs
   `zas-agent listen unblock`, which takes the profile lock (so it refuses
   while a listener runs) and clears the list.

@@ -87,7 +87,8 @@ its config file. The design and the security review are in
      folders `.claude`, `.codex`, `.agents`, `.vscode`, `.idea` and `.husky`,
      and in every `.git` folder (also nested ones) `config`,
      `config.worktree`, `commondir`, `objects/info/alternates`, `hooks`,
-     `info` and `worktrees`. The listener copies these files before the job,
+     `info` and `worktrees`, with the same parts of each submodule's git
+     folder under `.git/modules`. The listener copies these files before the job,
      puts them back after it, and checks again 5 seconds later. A project
      where one of them is a link is refused for write jobs.
      If the job changed one, the job ends as `failed` with reason
@@ -95,8 +96,9 @@ its config file. The design and the security review are in
      scripts, tests) are not guarded: review a write project before you run
      its code.
    - If the listener could not put every guarded file back, or a file changed
-     after the job ended, it **blocks the project**. Every later job there is
-     refused with `project_blocked`, read-only jobs too. `listen status` shows
+     after the job ended, it **blocks the project's folder**. Every later job
+     in that folder, in a folder inside it or around it, is refused with
+     `project_blocked`, read-only jobs too, whatever project name it uses. `listen status` shows
      it. Check the project by hand, stop the listener, then run
      `zas-agent listen unblock --profile <name>`.
 

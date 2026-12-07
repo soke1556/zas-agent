@@ -17,14 +17,13 @@ import { dirname, join, relative, sep } from 'node:path';
 export const GIT_FILES = ['config', 'config.worktree', 'commondir', 'objects/info/alternates'];
 export const GIT_DIRS = ['hooks', 'info', 'worktrees'];
 /** Single files, relative to the project root. */
+/** Single files, relative to the project root. The root `.git` folder's parts
+ *  are scanned by `scanGitDir`, with its submodules. */
 export const GUARDED_FILES = [
-  '.git', ...GIT_FILES.map((f) => `.git/${f}`), '.gitmodules', '.gitattributes',
-  '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md',
+  '.git', '.gitmodules', '.gitattributes', '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md',
 ];
 /** Whole folders, relative to the project root. */
-export const GUARDED_DIRS = [
-  '.claude', '.codex', '.agents', ...GIT_DIRS.map((d) => `.git/${d}`), '.vscode', '.idea', '.husky',
-];
+export const GUARDED_DIRS = ['.claude', '.codex', '.agents', '.vscode', '.idea', '.husky'];
 /** Names guarded at any depth (instruction files of a subfolder). */
 export const GUARDED_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.gitmodules', '.gitattributes']);
 /** Folders the deep walk does not enter. A nested `.git` is guarded instead. */
@@ -118,8 +117,36 @@ function scanFixed(root: string, relPath: string, whole: boolean, found: Map<str
   found.set(rel(root, hit.path), hit.kind);
 }
 
+/** The guarded parts of one git folder, and of the submodule git folders
+ *  under its `modules` (each also a git folder, at any depth). Object stores
+ *  are not walked: a submodule's objects would fill the budget. */
+function scanGitDir(root: string, gitRel: string, found: Map<string, Kind>, budget: Budget): void {
+  for (const f of GIT_FILES) scanFixed(root, `${gitRel}/${f}`, false, found, budget);
+  for (const d of GIT_DIRS) scanFixed(root, `${gitRel}/${d}`, true, found, budget);
+  budget.take();
+  const hit = stopAt(root, `${gitRel}/modules`);
+  if (!hit) return;
+  if (hit.kind !== 'dir') { found.set(rel(root, hit.path), hit.kind); return; }
+  const walk = (dir: string): void => {
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return; }
+    // A folder with HEAD is a submodule's git folder; others only hold the
+    // parts of a submodule name with `/` in it.
+    if (names.includes('HEAD')) { scanGitDir(root, rel(root, dir), found, budget); return; }
+    for (const name of names) {
+      budget.take();
+      const path = join(dir, name);
+      const kind = kindOf(path);
+      if (kind === 'dir') walk(path);
+      else if (kind !== null) found.set(rel(root, path), kind);
+    }
+  };
+  walk(hit.path);
+}
+
 function scanFixedAll(root: string, found: Map<string, Kind>, prefix = ''): void {
   const budget = new Budget(GUARD_FIXED_MAX, 'fixed paths');
+  scanGitDir(root, prefix + '.git', found, budget);
   for (const file of GUARDED_FILES) {
     // `.git` itself only matters when it is not a folder (a `gitdir:` file or a link).
     if (file === '.git') {
@@ -145,11 +172,8 @@ function scanDeep(root: string, found: Map<string, Kind>): void {
       const kind = kindOf(path);
       if (dir !== root && name === '.git') {
         // A nested repository: the same parts can make git run code there.
-        if (kind === 'dir') {
-          const sub = rel(root, path);
-          for (const f of GIT_FILES) scanFixed(root, `${sub}/${f}`, false, found, nestedGit);
-          for (const d of GIT_DIRS) scanFixed(root, `${sub}/${d}`, true, found, nestedGit);
-        } else if (kind !== null) found.set(rel(root, path), kind);
+        if (kind === 'dir') scanGitDir(root, rel(root, path), found, nestedGit);
+        else if (kind !== null) found.set(rel(root, path), kind);
         continue;
       }
       if (kind === 'dir') {

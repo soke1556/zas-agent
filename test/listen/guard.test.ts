@@ -129,6 +129,26 @@ describe('guard', () => {
     expect(existsSync(join(r, '.git', 'HEAD'))).toBe(true);
   });
 
+  it('guards submodule git folders under .git/modules, not their objects', () => {
+    const r = project();
+    const mod = join(r, '.git', 'modules', 'libs', 'a');
+    mkdirSync(join(mod, 'hooks'), { recursive: true });
+    mkdirSync(join(mod, 'objects', 'ab'), { recursive: true });
+    writeFileSync(join(mod, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(mod, 'config'), '[core]\n');
+    writeFileSync(join(mod, 'objects', 'ab', 'cdef'), 'blob');
+    const snap = snapshot(r);
+    expect(snap.has('.git/modules/libs/a/config')).toBe(true);
+    expect(snap.has('.git/modules/libs/a/objects/ab/cdef')).toBe(false);
+    writeFileSync(join(mod, 'config'), '[core]\nfsmonitor = evil\n');
+    writeFileSync(join(mod, 'hooks', 'post-checkout'), 'evil');
+    writeFileSync(join(mod, 'objects', 'ab', 'new'), 'blob');
+    const report = restore(r, snap);
+    expect(report.changed).toEqual(['.git/modules/libs/a/config', '.git/modules/libs/a/hooks/post-checkout']);
+    expect(readFileSync(join(mod, 'config'), 'utf8')).toBe('[core]\n');
+    expect(existsSync(join(mod, 'objects', 'ab', 'new'))).toBe(true);
+  });
+
   it('refuses a guarded file that is too large', () => {
     const r = project();
     writeFileSync(join(r, 'CLAUDE.md'), Buffer.alloc(1024 * 1024 + 1));

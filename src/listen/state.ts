@@ -76,9 +76,12 @@ export interface ListenState {
   blocked: Record<string, BlockedProject>;
 }
 
+/** Keyed by the project's real folder path. */
 export interface BlockedProject {
   at: number;
   job: string;
+  /** The project name the job used, for messages only. */
+  project: string;
   why: 'not_restored' | 'late_change';
 }
 

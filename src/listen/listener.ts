@@ -2,6 +2,7 @@
 // process (a launch, a note) is preceded by a saved state that says it may
 // have happened, so a crash at any point leads to "not run again", never to
 // "run twice".
+import { isAbsolute, relative } from 'node:path';
 import type { ListenConfig } from './config.js';
 import type { Guard, GuardReport, Snapshot } from './guard.js';
 import { PAGE_SIZE, type ListenZas, type PagedRow } from './inbox.js';
@@ -51,6 +52,15 @@ export interface ListenerDeps {
 }
 
 type AbortReason = 'stop' | 'grant';
+
+/** Whether two folders are the same, or one holds the other. */
+export function overlaps(a: string, b: string): boolean {
+  const inside = (outer: string, inner: string): boolean => {
+    const r = relative(outer, inner);
+    return r === '' || (!r.startsWith('..') && !isAbsolute(r));
+  };
+  return inside(a, b) || inside(b, a);
+}
 
 interface Running {
   abort: AbortController;
@@ -295,10 +305,6 @@ export class Listener {
         continue;
       }
       if (this.channelProblems.length > 0) break;
-      if (this.state.blocked[record.project]) {
-        this.finish(id, record, 'refused', { reason: 'project_blocked' });
-        continue;
-      }
       if (this.deps.currentConfigHash() !== this.deps.configHash) {
         this.finish(id, record, 'refused', { reason: 'config_changed' });
         continue;
@@ -310,6 +316,12 @@ export class Listener {
       const project = this.deps.config.projects[record.project];
       if (!project || this.deps.realpath(project.path) !== project.realPath) {
         this.finish(id, record, 'refused', { reason: 'project_moved' });
+        continue;
+      }
+      // A block holds the folder, not the name: another project name for
+      // the same folder, a folder inside it or one around it is refused too.
+      if (Object.keys(this.state.blocked).some((path) => overlaps(path, project.realPath))) {
+        this.finish(id, record, 'refused', { reason: 'project_blocked' });
         continue;
       }
       this.launch(id, record);
@@ -429,7 +441,7 @@ export class Listener {
         // person has looked at it and runs `listen unblock`.
         const why = guard.failed.length > 0 ? 'not_restored' : late.changed.length > 0 ? 'late_change' : null;
         if (why) {
-          this.state.blocked[record.project] = { at: this.deps.now(), job: id, why };
+          this.state.blocked[project.realPath] = { at: this.deps.now(), job: id, project: record.project, why };
           this.deps.log('project_blocked', { job: id, project: record.project, why });
         }
       }
