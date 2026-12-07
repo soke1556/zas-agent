@@ -281,9 +281,12 @@ Rules checked at start (the listener does not start if one fails):
   replace what is in it (delete a child, delete the folder, change its
   access list; on macOS a sticky folder such as `/tmp` passes). Adding a new
   entry to such a folder is allowed, because every drive root lets all
-  accounts do that. Not checked: a `node_modules` folder that another
-  account creates above the package (Node also looks there for an import the
-  package does not hold). A project folder that others
+  accounts do that. For a script, each `node_modules` folder
+  that exists beside a folder above it is checked like the package, because
+  Node also looks there for an import the package does not hold. Not
+  closed: a `node_modules` folder that another account makes later in a
+  folder where it may add entries (the drive root on Windows). No Node
+  option turns that lookup off. A project folder that others
   can write gets a warning (a drive like `E:\` gives Authenticated Users Modify
   by default).
 
