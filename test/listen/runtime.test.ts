@@ -11,7 +11,7 @@ import { buildLaunch, claudeSettings, LaunchError, runProcess, type LaunchInput 
 import { emptyState, loadState, saveState, StateError, type WriteFs } from '../../src/listen/state.js';
 import { sendWebhook, signWebhook } from '../../src/listen/webhook.js';
 import { ZasError } from '../../src/errors.js';
-import { baseConfig } from './helpers.js';
+import { baseConfig, abs, WIN } from './helpers.js';
 
 const dirs: string[] = [];
 function tmp(): string {
@@ -32,11 +32,11 @@ function input(over: Partial<LaunchInput> = {}): LaunchInput {
     project: config.projects.demo,
     cwd: config.projects.demo.realPath,
     session: SESSION,
-    claudeFiles: { mcp: 'C:\\p\\mcp.json', settings: 'C:\\p\\s.json' },
+    claudeFiles: { mcp: abs('p', 'mcp.json'), settings: abs('p', 's.json') },
     jobId: 'job-000001',
     sourceEnv: { PATH: 'x', Path: 'y', HOOK: 'secret', zas_token: 't', CODEX_HOME: 'c' },
     secretEnv: 'HOOK',
-    nodePath: 'C:\\node.exe',
+    nodePath: abs('node.exe'),
     ...over,
   };
 }
@@ -44,10 +44,10 @@ function input(over: Partial<LaunchInput> = {}): LaunchInput {
 describe('launch arguments', () => {
   it('builds the Claude command with no user setup', () => {
     const spec = buildLaunch(input());
-    expect(spec.file).toBe('C:\\bin\\claude.exe');
+    expect(spec.file).toBe(abs('bin', 'claude.exe'));
     expect(spec.args).toEqual([
       '-p', '--output-format', 'json', '--permission-mode', 'plan', '--setting-sources', '',
-      '--strict-mcp-config', '--mcp-config', 'C:\\p\\mcp.json', '--settings', 'C:\\p\\s.json',
+      '--strict-mcp-config', '--mcp-config', abs('p', 'mcp.json'), '--settings', abs('p', 's.json'),
       '--session-id', SESSION,
     ]);
     expect(Object.keys(spec.env).sort()).toEqual(['CODEX_HOME', 'PATH', 'Path', 'ZAS_LISTEN_JOB']);
@@ -217,31 +217,31 @@ describe('who may change trusted files', () => {
     expect(ownerOf('O:S-1-12-1-1G:S-1-12-1-9D:(A;;FA;;;SY)')).toBe(me);
     expect(ownerOf('O:BAG:SYD:PAI(A;;FA;;;BA)')).toBe('BA');
     expect(ownerOf('D:(A;;FA;;;BA)')).toBeNull();
-    expect(writableByOthers('C:\\x', win(`O:${me}G:SYD:(A;;FA;;;${me})`))).toBeNull();
-    expect(writableByOthers('C:\\x', win('O:BAG:SYD:(A;;FA;;;SY)'))).toBeNull();
+    expect(writableByOthers(abs('x'), win(`O:${me}G:SYD:(A;;FA;;;${me})`))).toBeNull();
+    expect(writableByOthers(abs('x'), win('O:BAG:SYD:(A;;FA;;;SY)'))).toBeNull();
     // The owner may always change the access list, so a strange owner is a refusal,
     // and "Owner Rights" then names that owner.
-    expect(writableByOthers('C:\\x', win(`O:S-1-5-21-1-2-3-1002G:SYD:(A;;FA;;;${me})(A;;FA;;;OW)`))).toMatch(/another account/);
-    expect(writableByOthers('C:\\x', win(`O:${me}G:SYD:(A;;FA;;;OW)`))).toBeNull();
+    expect(writableByOthers(abs('x'), win(`O:S-1-5-21-1-2-3-1002G:SYD:(A;;FA;;;${me})(A;;FA;;;OW)`))).toMatch(/another account/);
+    expect(writableByOthers(abs('x'), win(`O:${me}G:SYD:(A;;FA;;;OW)`))).toBeNull();
     // No owner in the answer: refuse.
-    expect(writableByOthers('C:\\x', win(`D:(A;;FA;;;${me})`))).toMatch(/who owns/);
+    expect(writableByOthers(abs('x'), win(`D:(A;;FA;;;${me})`))).toMatch(/who owns/);
   });
 
   it('checks every folder above a trusted path for move rights only', () => {
     const me = 'S-1-12-1-1';
     const sddl: Record<string, string> = {
-      'C:\\': 'O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:(A;;FA;;;BA)(A;;LC;;;AU)(A;OICIIO;SDGXGWGR;;;AU)',
-      'C:\\tools': `O:${me}G:SYD:(A;;FA;;;${me})(A;;0x1301bf;;;AU)`,
-      'C:\\tools\\bin': `O:${me}G:SYD:(A;;FA;;;${me})`,
+      [abs()]: 'O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:(A;;FA;;;BA)(A;;LC;;;AU)(A;OICIIO;SDGXGWGR;;;AU)',
+      [abs('tools')]: `O:${me}G:SYD:(A;;FA;;;${me})(A;;0x1301bf;;;AU)`,
+      [abs('tools', 'bin')]: `O:${me}G:SYD:(A;;FA;;;${me})`,
     };
     const deps: AclDeps = {
       platform: 'win32', sddl: (p) => sddl[p] ?? `O:${me}G:SYD:(A;;FA;;;${me})`, sid: () => me,
       stat: () => ({ mode: 0, uid: 0 }), uid: () => 0,
     };
-    expect(foldersAbove(['C:\\tools\\bin\\x.exe', 'C:\\tools\\bin'], deps)).toEqual(['C:\\tools', 'C:\\']);
+    expect(foldersAbove([abs('tools', 'bin', 'x.exe'), abs('tools', 'bin')], deps)).toEqual([abs('tools'), abs()]);
     // Everyone may add a folder to the drive root; that moves nothing.
-    expect(writableByOthers('C:\\', deps, true)).toBeNull();
-    const report = checkPaths(['C:\\tools\\bin\\x.exe', 'C:\\tools\\bin'], [], deps);
+    expect(writableByOthers(abs(), deps, true)).toBeNull();
+    const report = checkPaths([abs('tools', 'bin', 'x.exe'), abs('tools', 'bin')], [], deps);
     expect(report.refuse).toHaveLength(1);
     expect(report.refuse[0]).toContain('tools may be moved or replaced by AU');
   });
@@ -317,7 +317,7 @@ describe('listen command line', () => {
     expect(nextDelay(1, 15, new ZasError('rate_limited', 429), mid)).toBe(60_000);
   });
 
-  it('finds the real program behind an npm shim and never returns a .cmd', () => {
+  it.skipIf(!WIN)('finds the real program behind an npm shim and never returns a .cmd', () => {
     const shim = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n';
     expect(shimTarget('C:\\npm\\codex.cmd', shim)).toBe(join('C:\\npm', 'node_modules\\@openai\\codex\\bin\\codex.js'));
     const files = new Map([
