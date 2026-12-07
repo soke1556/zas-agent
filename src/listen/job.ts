@@ -85,6 +85,8 @@ export interface ResultBody {
   result?: string;
   truncated?: boolean;
   exit_code?: number;
+  /** What the CLI itself said about a failure: one short line. */
+  detail?: string;
   denied?: string[];
   /** Guarded files a write job changed; all were put back. */
   guarded?: string[];

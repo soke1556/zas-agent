@@ -192,7 +192,12 @@ The listener answers in the results channel with notes titled
 - `failed`: the CLI ended with an error (`cli_error`), timed out (`timeout`),
   lost its grant (`grant_inactive`), or a permission was denied
   (`permission_denied`, `denied` lists the tool names). No stderr text is
-  sent; only a reason code and the exit code.
+  sent; only a reason code and the exit code. Since 0.13.2 a `cli_error` note
+  can also hold `detail`: the error text the CLI itself put in its JSON
+  output (the `result` of a Claude Code answer with `is_error`, or the
+  message of a Codex `error` or `turn.failed` event), as one line of at most
+  300 characters with control characters removed. It goes to the results
+  channel only, never to the log.
 - `refused`: a check failed. `reason` is a code from section 9.
 - `interrupted`: the listener stopped while the job ran. The job is not run
   again. A new `resume` job continues the conversation.
@@ -390,6 +395,12 @@ Rules checked at start (the listener does not start if one fails):
   --skip-git-repo-check -` (`resume`). The thread id is taken only from the
   first top-level `thread.started` event, checked against the rule above,
   and saved at once. Codex auth still comes from `CODEX_HOME`.
+  On Windows (0.13.2) the listener adds `-c windows.sandbox="<name>"` after
+  `-s <sandbox>`. The name is `providers.codex.windows_sandbox`
+  (`unelevated` by default, or `elevated`). Without it Codex has no sandbox
+  to run a command in, because that setting lives in the user config, and it
+  refuses every command as "blocked by policy". Found in the live test of
+  0.13.1; with the flag, a read-only job reads a file and a write is refused.
 - **Guarded files.** A job in a write mode (`acceptEdits` or
   `workspace-write`) runs between a snapshot and a restore of the guarded
   files: `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
