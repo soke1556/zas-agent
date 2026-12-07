@@ -169,7 +169,8 @@ describe('buildServer', () => {
     const client = await connect(buildServer('codex'));
     const status = await call(client, 'zas_status');
     expect(status.isError).toBe(false);
-    expect(status.text).toContain('zas-agent pair --profile codex');
+    expect(status.text).toContain('pair --profile codex');
+    expect(status.text).toContain('zas_pair');
     expect(status.text).not.toContain('not_paired');
     await client.close();
   });
@@ -256,7 +257,7 @@ describe('buildServer', () => {
     const { client: api, reported } = recordingClient(async () => ({ grants: [] }));
     const client = await connect(buildServer('nobody', { client: api }));
     const status = await call(client, 'zas_status');
-    expect(status.text).toContain('zas-agent pair');
+    expect(status.text).toContain('pair --profile nobody');
     // No identity is no account, and an event with no account is an event
     // nobody can act on.
     expect(reported()).toEqual([]);
@@ -330,7 +331,7 @@ describe('buildServer', () => {
       });
       expect(refused.isError, name).toBe(true);
       expect(refused.text, name).toContain('not_paired');
-      expect(refused.text, name).toContain('zas-agent pair --profile codex');
+      expect(refused.text, name).toContain('pair --profile codex');
     }
     await client.close();
   });

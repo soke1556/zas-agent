@@ -175,7 +175,7 @@ export function buildServer(profile: string, deps: ServerDeps = {}): McpServer {
   });
 
   const notPairedSentence = () =>
-    `This agent is not paired yet. Run “${pairSnippet(profile)}” in the terminal.`;
+    `This agent is not paired yet. Call the zas_pair tool, or run “${pairSnippet(profile)}” in the terminal.`;
 
   const failed = (e: unknown) => {
     const err = e instanceof ZasError ? e : new ZasError('internal', 0, String(e));
