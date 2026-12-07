@@ -32,6 +32,26 @@ export function otherChannels(grants: RemoteGrant[], inbox: RemoteGrant, results
   return new Set(grants.map((g) => g.channel_id).filter((id) => !own.has(id))).size;
 }
 
+/** The two simple-mode switches of listen.json. */
+export interface ChannelRelax {
+  allow_other_channels: boolean;
+  allow_single_channel: boolean;
+}
+
+/** What is wrong with how the two channels are laid out: one channel for
+ *  both, or keys that open more than the two. A switch that is on allows its
+ *  case; the config parser has already warned about it. */
+export function layoutProblems(sameChannel: boolean, extra: number, relax: ChannelRelax): string[] {
+  const problems: string[] = [];
+  if (sameChannel && !relax.allow_single_channel) {
+    problems.push('inbox and results must be two different channels (or set "allow_single_channel": true)');
+  }
+  if (extra > 0 && !relax.allow_other_channels) {
+    problems.push(`this agent can reach ${extra} other channel(s). A job can read this agent's keys, so pair a profile used only for listen mode, remove the other channels from this agent, or set "allow_other_channels": true`);
+  }
+  return problems;
+}
+
 export interface RosterEntry {
   uid: string;
   name: string;
@@ -106,7 +126,7 @@ export class ServerZas implements ListenZas {
     private readonly identity: Identity,
     private readonly client: ZasClient,
     private readonly profile: string,
-    private readonly names: { inbox: string; results: string },
+    private readonly names: { inbox: string; results: string } & Partial<ChannelRelax>,
   ) {}
 
   get selfUid(): string { return this.identity.agent_uid; }
@@ -141,11 +161,10 @@ export class ServerZas implements ListenZas {
     this.inbox = inbox;
     this.results = results;
     this.inboxKey = channelKeyOf(this.identity, inbox);
-    if (inbox.channel_id === results.channel_id) problems.push('inbox and results must be two different channels');
-    const extra = otherChannels(grants, inbox, results);
-    if (extra > 0) {
-      problems.push(`this agent can reach ${extra} other channel(s). A job can read this agent's keys, so pair a profile used only for listen mode, or remove the other channels from this agent`);
-    }
+    problems.push(...layoutProblems(inbox.channel_id === results.channel_id, otherChannels(grants, inbox, results), {
+      allow_other_channels: this.names.allow_other_channels === true,
+      allow_single_channel: this.names.allow_single_channel === true,
+    }));
     if (!inbox.read) problems.push('this agent may not read the inbox channel');
     if (!results.send || results.mode === 'view') problems.push('this agent may not send to the results channel');
     for (const [label, grant] of [['inbox', inbox], ['results', results]] as const) {

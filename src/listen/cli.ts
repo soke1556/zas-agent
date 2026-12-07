@@ -284,6 +284,15 @@ export interface ListenCliDeps {
   env?: NodeJS.ProcessEnv;
 }
 
+function channelNames(config: ListenConfig) {
+  return {
+    inbox: config.inbox,
+    results: config.results,
+    allow_other_channels: config.allow_other_channels,
+    allow_single_channel: config.allow_single_channel,
+  };
+}
+
 export async function runListen(sub: ListenSub, profile: string, deps: ListenCliDeps): Promise<number> {
   const { log } = deps;
   const fs = deps.configFs ?? realConfigFs;
@@ -387,7 +396,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     log(`Config is valid. Machine "${config.machine}", inbox "${config.inbox}", results "${config.results}".`);
     log(`Listen mode is ${config.enabled ? 'ENABLED' : 'disabled'}.`);
     log(`Issuers: ${config.issuers.length ? config.issuers.map((i) => `${i.label} (${i.agent_uid})`).join(', ') : 'none'}; owner devices ${config.owner_devices.allowed ? 'allowed' : 'not allowed'}.`);
-    const zas = new ServerZas(identity, new ZasClient(identity), profile, { inbox: config.inbox, results: config.results });
+    const zas = new ServerZas(identity, new ZasClient(identity), profile, channelNames(config));
     try {
       const problems = await zas.checkChannels();
       if (problems.length) { for (const p of problems) log(`Channel problem: ${p}`); return 1; }
@@ -433,7 +442,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
   saveState(paths.state, state);
 
   const logger = makeLogger(paths.log, log);
-  const zas = new ServerZas(identity, new ZasClient(identity), profile, { inbox: config.inbox, results: config.results });
+  const zas = new ServerZas(identity, new ZasClient(identity), profile, channelNames(config));
   const listener = new Listener({
     config,
     configHash: parsed.hash,

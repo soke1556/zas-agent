@@ -26,6 +26,8 @@ export function baseConfig(over: Partial<ListenConfig> = {}): ListenConfig {
     machine: 'win-box',
     inbox: 'Jobs',
     results: 'Job results',
+    allow_other_channels: false,
+    allow_single_channel: false,
     poll_seconds: 15,
     max_concurrent: 2,
     max_job_age_minutes: 60,

@@ -64,6 +64,10 @@ export interface ListenConfig {
   machine: string;
   inbox: string;
   results: string;
+  /** Simple mode: the listener's agent may reach channels besides its two. */
+  allow_other_channels: boolean;
+  /** Simple mode: the inbox and the results may be one channel. */
+  allow_single_channel: boolean;
   poll_seconds: number;
   max_concurrent: number;
   max_job_age_minutes: number;
@@ -102,7 +106,8 @@ export function configHash(raw: string | Buffer): string {
 }
 
 const TOP_KEYS = new Set([
-  'enabled', 'machine', 'inbox', 'results', 'poll_seconds', 'max_concurrent',
+  'enabled', 'machine', 'inbox', 'results', 'allow_other_channels',
+  'allow_single_channel', 'poll_seconds', 'max_concurrent',
   'max_job_age_minutes', 'job_timeout_minutes', 'max_result_chars',
   'max_jobs_per_hour', 'owner_devices', 'issuers', 'projects', 'providers',
   'webhook',
@@ -262,6 +267,20 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     }
   }
 
+  // The two simple-mode switches. Left out means off.
+  const relax = { allow_other_channels: false, allow_single_channel: false };
+  for (const key of ['allow_other_channels', 'allow_single_channel'] as const) {
+    if (o[key] === undefined) continue;
+    if (typeof o[key] !== 'boolean') problems.push(`${key} must be true or false`);
+    else relax[key] = o[key] as boolean;
+  }
+  if (relax.allow_other_channels) {
+    warnings.push('allow_other_channels is on: a job can read the keys of this agent, and with them every channel this agent can reach');
+  }
+  if (relax.allow_single_channel) {
+    warnings.push('allow_single_channel is on: jobs and answers may share one channel, and this agent may send into the channel it takes jobs from');
+  }
+
   const ownerRaw = o.owner_devices === undefined ? { allowed: false } : o.owner_devices;
   let owner_devices: OwnerDevices = { allowed: false, projects: [], providers: [], ops: [], allow_write: false };
   if (!isObject(ownerRaw)) problems.push('owner_devices must be an object');
@@ -327,6 +346,7 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     machine: o.machine as string,
     inbox: (o.inbox as string).trim(),
     results: (o.results as string).trim(),
+    ...relax,
     poll_seconds: numbers.poll_seconds,
     max_concurrent: numbers.max_concurrent,
     max_job_age_minutes: numbers.max_job_age_minutes,
@@ -360,6 +380,8 @@ export function templateConfig(machine: string, commands: Partial<Record<Provide
     machine,
     inbox: 'Jobs',
     results: 'Job results',
+    allow_other_channels: false,
+    allow_single_channel: false,
     poll_seconds: 15,
     max_concurrent: 2,
     max_job_age_minutes: 60,

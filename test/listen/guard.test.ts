@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GuardError, guardLimits, restore, snapshot } from '../../src/listen/guard.js';
 import { rosterReport } from '../../src/listen/cli.js';
-import { otherChannels } from '../../src/listen/inbox.js';
+import { layoutProblems, otherChannels } from '../../src/listen/inbox.js';
 import { systemTool } from '../../src/listen/runner.js';
 import { baseConfig, ISSUER, OTHER, SELF } from './helpers.js';
 
@@ -285,6 +285,21 @@ describe('listener agent scope', () => {
   it('counts channels other than the inbox and the results', () => {
     expect(otherChannels([g('in'), g('out')], g('in'), g('out'))).toBe(0);
     expect(otherChannels([g('in'), g('out'), g('work'), g('work'), g('home')], g('in'), g('out'))).toBe(2);
+  });
+
+  const strict = { allow_other_channels: false, allow_single_channel: false };
+  it('refuses one channel for both, and keys that open more, by default', () => {
+    expect(layoutProblems(false, 0, strict)).toEqual([]);
+    expect(layoutProblems(true, 0, strict).join()).toContain('two different channels');
+    expect(layoutProblems(false, 2, strict).join()).toContain('2 other channel(s)');
+    expect(layoutProblems(true, 2, strict)).toHaveLength(2);
+  });
+
+  it('lets each simple-mode switch allow only its own case', () => {
+    expect(layoutProblems(true, 2, { allow_other_channels: true, allow_single_channel: false }).join()).toContain('two different channels');
+    expect(layoutProblems(true, 2, { allow_other_channels: true, allow_single_channel: false })).toHaveLength(1);
+    expect(layoutProblems(true, 2, { allow_other_channels: false, allow_single_channel: true }).join()).toContain('other channel(s)');
+    expect(layoutProblems(true, 2, { allow_other_channels: true, allow_single_channel: true })).toEqual([]);
   });
 });
 

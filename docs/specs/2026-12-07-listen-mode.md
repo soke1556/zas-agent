@@ -73,7 +73,7 @@ A job runs only if every check below passes. Each check fails closed.
    launches until restart).
 2. **Right channel.** The row is in the configured inbox channel. At start the
    listener checks that the inbox and the results channel are two different
-   channels, each owned by this agent's `owner_uid`, not managed by an
+   channels (unless `allow_single_channel` is on, see section 5), each owned by this agent's `owner_uid`, not managed by an
    organization, and with no member other than the owner. It checks again
    every 10 minutes and pauses launches if one fails.
 3. **Plain metadata first.** Before decrypting, the row is dropped if it has
@@ -204,6 +204,19 @@ The listener answers in the results channel with notes titled
 (which writes a disabled template) and edited by the person. The listener
 should use its own profile (for example `--profile listener`) with grants on
 the inbox (read) and the results channel (send) only.
+
+**Simple mode (0.13.1).** Two optional switches, both `false` when left out,
+relax the two layout rules for a person who accepts the cost:
+
+- `"allow_other_channels": true`: the agent may hold grants on channels
+  besides the inbox and the results.
+- `"allow_single_channel": true`: `inbox` and `results` may be one channel;
+  the agent then needs read and send on it.
+
+The config parser gives a warning for each switch that is on, so
+`listen check` and the listener's start both show it. Every other check stays
+as it is: the owner, no organization, no other member, the issuer list, and
+the rule that drops a note from the listener's own agent. See R9.
 
 ```json
 {
@@ -586,6 +599,13 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
   modes only for projects you review before you run them.
 - **R8. Interrupted output.** After a crash in `running`, a Claude Code
   conversation may hold half a turn. The next `resume` continues from it.
+- **R9. Simple mode widens what a job can reach.** With
+  `allow_other_channels`, a job that reads the agent's keys can read and send
+  in every channel that agent reaches, not only the two of listen mode. With
+  `allow_single_channel`, the agent can send into the channel it takes jobs
+  from; the own-note rule stops this listener from running such a note, but
+  another listener that lists this agent as an issuer would run it. Both
+  switches are off by default and each one warns when it is on.
 
 ## 11. Tests
 

@@ -23,6 +23,31 @@ its config file. The design and the security review are in
 - The agents that may send jobs, by agent id. Run `zas-agent listen check` to
   see the ids of the agents in the inbox channel.
 
+## Simple mode
+
+The two channel rules above are the strict default. Two switches in
+`listen.json` relax them. Both are off unless you write them:
+
+```json
+"allow_other_channels": true,
+"allow_single_channel": true
+```
+
+- `allow_other_channels`: the listener may use an agent that reaches other
+  channels, for example the agent your coding tool already uses. The cost: a
+  job can read that agent's keys, and with them every channel the agent
+  reaches.
+- `allow_single_channel`: `inbox` and `results` may name the same channel.
+  The agent then needs read and send there. Job notes and answers mix in that
+  channel. The listener still ignores notes from its own agent, so an agent
+  cannot send a job to itself.
+
+Each switch that is on gives a warning in `listen check` and when the listener
+starts. The other rules do not change: each channel is personal with only you
+in it, and a job runs only for an agent in `issuers` (or for your own devices
+when `owner_devices.allowed` is true). In a channel that hosted connectors
+can send to, list only the agents you want as issuers.
+
 ## Set up
 
 1. Write the config. It starts disabled:

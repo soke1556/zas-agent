@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-07
+
+### Added
+
+- Listen mode, simple mode: two switches in `listen.json`, both off by
+  default. `allow_other_channels` lets the listener use an agent that reaches
+  other channels. `allow_single_channel` lets the inbox and the results be
+  one channel. `listen check` warns for each switch that is on. See
+  `docs/listen.md`.
+
 ## [0.13.0] - 2026-12-07
 
 ### Added
@@ -434,7 +444,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two separate identities that cannot read each other's keys.
 - Install snippets for Claude Code and Codex, printed by `zas-agent pair`.
 
-[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/soke1556/zas-agent/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/soke1556/zas-agent/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/soke1556/zas-agent/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/soke1556/zas-agent/compare/v0.11.0...v0.12.0

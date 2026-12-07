@@ -95,8 +95,24 @@ describe('config', () => {
     ['ZAS_ env name', { providers: { claude: { command: abs('bin', 'claude.exe'), env: ['ZAS_TOKEN'] } } }, /Zas variable/],
     ['unknown top field', { shell: true }, /unknown field "shell"/],
     ['poll too fast', { poll_seconds: 1 }, /poll_seconds/],
+    ['a switch that is not true or false', { allow_other_channels: 'yes' }, /allow_other_channels must be true or false/],
   ])('refuses %s', (_name, over, re) => {
     expect(problems(rawConfig(over as Record<string, unknown>)).join('\n')).toMatch(re);
+  });
+
+  it('keeps both simple-mode switches off when the file leaves them out', () => {
+    const { config, warnings } = parseConfig(rawConfig(), FS);
+    expect(config.allow_other_channels).toBe(false);
+    expect(config.allow_single_channel).toBe(false);
+    expect(warnings.join(' ')).not.toMatch(/allow_(other|single)/);
+  });
+
+  it('warns for each simple-mode switch that is on', () => {
+    const { config, warnings } = parseConfig(rawConfig({ allow_other_channels: true, allow_single_channel: true }), FS);
+    expect(config.allow_other_channels).toBe(true);
+    expect(config.allow_single_channel).toBe(true);
+    expect(warnings.join(' ')).toMatch(/allow_other_channels is on/);
+    expect(warnings.join(' ')).toMatch(/allow_single_channel is on/);
   });
 
   it('allows plain http only to localhost', () => {
