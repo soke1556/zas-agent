@@ -82,10 +82,13 @@ its config file. The design and the security review are in
      folders, other Zas profiles, SSH keys. Give Codex only to issuers you
      trust with that. `listen check` warns about it.
    - A write job must not change agent instructions, agent or editor
-     settings, or git hooks: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` (at
-     any depth), `.mcp.json`, `.git/config`, and the folders `.claude`,
-     `.codex`, `.agents`, `.git/hooks`, `.vscode`, `.idea` and `.husky`. The
-     listener copies these files before the job and puts them back after it.
+     settings, or git hooks and config: `AGENTS.md`, `CLAUDE.md`,
+     `CLAUDE.local.md`, `.gitmodules`, `.gitattributes` and nested `.git`
+     config and hooks (at any depth), `.mcp.json`, `.git/config`, and the
+     folders `.claude`, `.codex`, `.agents`, `.git/hooks`, `.vscode`, `.idea`
+     and `.husky`. The listener copies these files before the job, puts them
+     back after it, and checks again 5 seconds later. A project where one of
+     them is a link is refused for write jobs.
      If the job changed one, the job ends as `failed` with reason
      `guarded_files_changed`, and its answer is not sent. Other files (build
      scripts, tests) are not guarded: review a write project before you run

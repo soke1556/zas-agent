@@ -1,24 +1,33 @@
 // The files a write job must not change: the ones that would raise what a
 // later job, a later agent or the person's own tools do in this project (agent
-// instructions, agent and editor settings, git hooks). Claude Code gets deny
-// rules for them, but Codex has no such rule, and a rule is only a rule. So a
-// write job runs between a snapshot and a restore: whatever the job did to
-// these files is put back, and the job ends as failed.
+// instructions, agent and editor settings, git hooks and git config). Claude
+// Code gets deny rules for them, but Codex has no such rule, and a rule is only
+// a rule. So a write job runs between a snapshot and a restore: whatever the
+// job did to these files is put back, and the job ends as failed.
+//
+// No link is ever followed: a link (or junction) on the way to a guarded path
+// is itself the guarded entry, so a restore never writes through it.
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
 /** Single files, relative to the project root. */
-export const GUARDED_FILES = ['.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.git/config'];
+export const GUARDED_FILES = [
+  '.git', '.git/config', '.gitmodules', '.gitattributes',
+  '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md',
+];
 /** Whole folders, relative to the project root. */
 export const GUARDED_DIRS = ['.claude', '.codex', '.agents', '.git/hooks', '.vscode', '.idea', '.husky'];
 /** Names guarded at any depth (instruction files of a subfolder). */
-export const GUARDED_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md']);
-/** Folders the deep walk skips. */
+export const GUARDED_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.gitmodules', '.gitattributes']);
+/** Folders the deep walk does not enter. A nested `.git` is guarded instead. */
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
 export const GUARD_FILE_MAX = 1024 * 1024;
 export const GUARD_TOTAL_MAX = 8 * 1024 * 1024;
 export const GUARD_FILES_MAX = 2000;
+/** Entry budgets: the fixed paths and the deep walk count apart, so a job that
+ *  floods the tree cannot hide a change to a fixed path. */
+export const GUARD_FIXED_MAX = 10_000;
 export const GUARD_WALK_MAX = 50_000;
 
 export class GuardError extends Error {}
@@ -27,9 +36,9 @@ export class GuardError extends Error {}
 export type Snapshot = Map<string, Buffer>;
 
 export interface GuardReport {
-  /** Paths the job changed, made or removed, all put back. */
+  /** Paths the job changed, made or removed. */
   changed: string[];
-  /** Paths that could not be put back. */
+  /** Paths that could not be put back, or parts that could not be scanned. */
   failed: string[];
 }
 
@@ -54,57 +63,105 @@ function rel(root: string, path: string): string {
   return relative(root, path).split(sep).join('/');
 }
 
-/** Every guarded entry under `root` now, as relative path to kind. Links are
- *  never followed. */
-function scan(root: string): Map<string, Kind> {
-  const found = new Map<string, Kind>();
-  let walked = 0;
-  const add = (path: string): void => { found.set(rel(root, path), kindOf(path)); };
-  const tree = (dir: string): void => {
-    let names: string[];
-    try { names = readdirSync(dir); } catch { return; }
-    for (const name of names) {
-      if (++walked > GUARD_WALK_MAX) throw new GuardError('too many entries to guard');
-      const path = join(dir, name);
-      const kind = kindOf(path);
-      if (kind === 'dir') tree(path);
-      else found.set(rel(root, path), kind);
-    }
-  };
-  for (const file of GUARDED_FILES) {
-    const path = join(root, file);
-    if (kindOf(path) !== null) add(path);
+class Budget {
+  private used = 0;
+  constructor(private readonly max: number, private readonly what: string) {}
+  take(): void { if (++this.used > this.max) throw new GuardError(`too many entries to guard (${this.what})`); }
+}
+
+/** The first part of `relPath` (from the root down, the path itself included)
+ *  that is not a plain folder: where a walk must stop. */
+function stopAt(root: string, relPath: string): { path: string; kind: Kind } | null {
+  const parts = relPath.split('/');
+  let at = root;
+  for (let i = 0; i < parts.length; i += 1) {
+    at = join(at, parts[i]);
+    const kind = kindOf(at);
+    if (kind === null) return null;
+    if (kind !== 'dir' || i === parts.length - 1) return { path: at, kind };
   }
-  for (const dir of GUARDED_DIRS) {
-    const path = join(root, dir);
+  return null;
+}
+
+function walkTree(root: string, dir: string, found: Map<string, Kind>, budget: Budget): void {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    budget.take();
+    const path = join(dir, name);
     const kind = kindOf(path);
-    if (kind === 'dir') tree(path);
-    else if (kind !== null) add(path);
+    if (kind === 'dir') walkTree(root, path, found, budget);
+    else found.set(rel(root, path), kind);
   }
-  // Instruction files in subfolders.
+}
+
+/** A fixed path: a file, a folder walked whole, or the link or file that
+ *  stands where a folder should be. */
+function scanFixed(root: string, relPath: string, whole: boolean, found: Map<string, Kind>, budget: Budget): void {
+  budget.take();
+  const hit = stopAt(root, relPath);
+  if (!hit) return;
+  if (hit.kind === 'dir') {
+    if (whole) walkTree(root, hit.path, found, budget);
+    // A folder where a single file belongs: guarded as a whole.
+    else walkTree(root, hit.path, found.set(rel(root, hit.path), 'dir'), budget);
+    return;
+  }
+  found.set(rel(root, hit.path), hit.kind);
+}
+
+function scanFixedAll(root: string, found: Map<string, Kind>, prefix = ''): void {
+  const budget = new Budget(GUARD_FIXED_MAX, 'fixed paths');
+  for (const file of GUARDED_FILES) {
+    // `.git` itself only matters when it is not a folder (a `gitdir:` file or a link).
+    if (file === '.git') {
+      const hit = stopAt(root, prefix + '.git');
+      if (hit && hit.kind !== 'dir') found.set(rel(root, hit.path), hit.kind);
+      continue;
+    }
+    scanFixed(root, prefix + file, false, found, budget);
+  }
+  for (const dir of GUARDED_DIRS) scanFixed(root, prefix + dir, true, found, budget);
+}
+
+/** Instruction files and nested repositories in subfolders. */
+function scanDeep(root: string, found: Map<string, Kind>): void {
+  const budget = new Budget(GUARD_WALK_MAX, 'project tree');
+  const nestedGit = new Budget(GUARD_FIXED_MAX, 'nested repositories');
   const deep = (dir: string): void => {
     let names: string[];
     try { names = readdirSync(dir); } catch { return; }
     for (const name of names) {
-      if (++walked > GUARD_WALK_MAX) throw new GuardError('too many entries to guard');
+      budget.take();
       const path = join(dir, name);
       const kind = kindOf(path);
+      if (dir !== root && name === '.git') {
+        // A nested repository: its config and hooks run git code too.
+        if (kind === 'dir') {
+          const sub = rel(root, path);
+          scanFixed(root, `${sub}/config`, false, found, nestedGit);
+          scanFixed(root, `${sub}/hooks`, true, found, nestedGit);
+        } else if (kind !== null) found.set(rel(root, path), kind);
+        continue;
+      }
       if (kind === 'dir') {
         if (!SKIP_DIRS.has(name)) deep(path);
-      } else if (GUARDED_NAMES.has(name) && dir !== root) {
-        add(path);
+      } else if (dir !== root && GUARDED_NAMES.has(name)) {
+        found.set(rel(root, path), kind);
       }
     }
   };
   deep(root);
-  return found;
 }
 
 export function snapshot(root: string): Snapshot {
+  const found = new Map<string, Kind>();
+  scanFixedAll(root, found);
+  scanDeep(root, found);
   const snap: Snapshot = new Map();
   let total = 0;
-  for (const [path, kind] of scan(root)) {
-    // A link or device here cannot be put back safely, so no write job runs.
+  for (const [path, kind] of found) {
+    // A link, folder or device here cannot be put back safely, so no write job runs.
     if (kind !== 'file') throw new GuardError(`guarded path is not a plain file: ${path}`);
     if (snap.size >= GUARD_FILES_MAX) throw new GuardError('too many guarded files');
     const bytes = readFileSync(join(root, path));
@@ -119,13 +176,13 @@ export function snapshot(root: string): Snapshot {
 export function restore(root: string, before: Snapshot): GuardReport {
   const changed = new Set<string>();
   const failed = new Set<string>();
-  let now: Map<string, Kind>;
-  try { now = scan(root); } catch {
-    // The job made more entries than the walk allows: put back what is known.
-    now = new Map();
-    failed.add('(scan)');
-  }
-  // Made by the job: remove. A folder where a file was is removed whole.
+  const now = new Map<string, Kind>();
+  // The fixed paths always get their own scan; a flooded tree fails only the deep one.
+  try { scanFixedAll(root, now); } catch { failed.add('(fixed paths)'); }
+  try { scanDeep(root, now); } catch { failed.add('(project tree)'); }
+
+  // Made by the job, or no longer a plain file: remove. Links are removed,
+  // never followed (lstat, and rm on the link itself).
   for (const [path, kind] of now) {
     if (before.has(path) && kind === 'file') continue;
     changed.add(path);
@@ -134,20 +191,21 @@ export function restore(root: string, before: Snapshot): GuardReport {
   for (const [path, bytes] of before) {
     const full = join(root, path);
     let same = false;
-    try { same = kindOf(full) === 'file' && readFileSync(full).equals(bytes); } catch { same = false; }
+    try { same = stopAt(root, path)?.path === full && kindOf(full) === 'file' && readFileSync(full).equals(bytes); } catch { same = false; }
     if (same) continue;
     changed.add(path);
     try {
-      // A parent the job turned into a file or a link must go first.
-      let parent = dirname(full);
-      const chain: string[] = [];
-      while (parent.length > root.length) { chain.unshift(parent); parent = dirname(parent); }
-      for (const dir of chain) {
-        const kind = kindOf(dir);
-        if (kind !== null && kind !== 'dir') rmSync(dir, { force: true });
+      // A part of the way that the job turned into a file or a link goes first,
+      // so the write lands under the project and nowhere else.
+      const parts = path.split('/');
+      let at = root;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        at = join(at, parts[i]);
+        const kind = kindOf(at);
+        if (kind !== null && kind !== 'dir') rmSync(at, { force: true });
+        if (kindOf(at) === null) mkdirSync(at);
       }
-      mkdirSync(dirname(full), { recursive: true });
-      if (kindOf(full) !== null && kindOf(full) !== 'file') rmSync(full, { force: true, recursive: true });
+      if (kindOf(full) !== null && kindOf(full) !== 'file') rmSync(full, { force: true, recursive: kindOf(full) === 'dir' });
       writeFileSync(full, bytes);
     } catch { failed.add(path); }
   }

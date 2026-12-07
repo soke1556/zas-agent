@@ -18,6 +18,10 @@ import {
 export const OVERLAP_MS = 2 * 60 * 1000;
 export const MAX_PAGES = 10;
 export const CHANNEL_CHECK_MS = 10 * 60 * 1000;
+/** The pause before the second restore of a write job's guarded files. */
+export const GUARD_RECHECK_MS = 5_000;
+
+const wait = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
 export const GAP_NOTE_MS = 24 * 60 * 60 * 1000;
 export const MAX_WAITING_PER_CONVERSATION = 3;
 
@@ -37,6 +41,8 @@ export interface ListenerDeps {
   run(spec: LaunchSpec, prompt: string, options: RunOptions): Promise<RunOutcome>;
   /** Snapshot and restore of the guarded files around a write job. */
   guard: Guard;
+  /** A pause (tests make it instant). */
+  delay?(ms: number): Promise<void>;
   claudeFiles: { mcp: string; settings: string };
   nodePath: string;
   env: NodeJS.ProcessEnv;
@@ -393,14 +399,24 @@ export class Listener {
           this.save();
         }
       } : undefined,
-    }).then((outcome) => {
+    }).then(async (outcome) => {
       let guard: GuardReport | null = null;
       if (before) {
-        try {
-          guard = this.deps.guard.restore(project.realPath, before);
-        } catch {
-          guard = { changed: [], failed: ['(restore)'] };
-        }
+        const snap = before;
+        const once = (): GuardReport => {
+          try { return this.deps.guard.restore(project.realPath, snap); } catch { return { changed: [], failed: ['(restore)'] }; }
+        };
+        guard = once();
+        // A process the job left behind can change files after the CLI ended
+        // (on Windows nothing ties a detached grandchild to the job). Look
+        // again after a pause; the project stays held until then.
+        await (this.deps.delay ?? wait)(GUARD_RECHECK_MS);
+        const late = once();
+        if (late.changed.length > 0 || late.failed.length > 0) this.deps.log('guard_late_change', { job: id, changed: late.changed.length });
+        guard = {
+          changed: [...new Set([...guard.changed, ...late.changed])].sort(),
+          failed: [...new Set([...guard.failed, ...late.failed])].sort(),
+        };
         if (guard.changed.length > 0 || guard.failed.length > 0) {
           this.deps.log('guard_restored', { job: id, changed: guard.changed.length, failed: guard.failed.length });
         }
