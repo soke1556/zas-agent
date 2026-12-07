@@ -36,6 +36,8 @@ export const GUARD_FILES_MAX = 2000;
  *  floods the tree cannot hide a change to a fixed path. */
 export const GUARD_FIXED_MAX = 10_000;
 export const GUARD_WALK_MAX = 50_000;
+/** The entry budgets in use; tests lower them. */
+export const guardLimits = { fixed: GUARD_FIXED_MAX, walk: GUARD_WALK_MAX };
 
 export class GuardError extends Error {}
 
@@ -127,42 +129,53 @@ function scanGitDir(root: string, gitRel: string, found: Map<string, Kind>, budg
   const hit = stopAt(root, `${gitRel}/modules`);
   if (!hit) return;
   if (hit.kind !== 'dir') { found.set(rel(root, hit.path), hit.kind); return; }
-  const walk = (dir: string): void => {
+  // A folder with HEAD is a submodule's git folder. The walk goes on below it
+  // too (a submodule named `a/b` lives inside the folder of `a`), but files
+  // below a git folder are ordinary git state and are not recorded; only the
+  // guarded parts of each git folder found are. Files outside every git
+  // folder (where only the parts of a name with `/` should be) are recorded.
+  const walk = (dir: string, underGit: boolean): void => {
     let names: string[];
     try { names = readdirSync(dir); } catch { return; }
-    // A folder with HEAD is a submodule's git folder; others only hold the
-    // parts of a submodule name with `/` in it.
-    if (names.includes('HEAD')) { scanGitDir(root, rel(root, dir), found, budget); return; }
+    const isGit = names.includes('HEAD');
+    // `modules` is walked by the nested scanGitDir; `objects` is never walked.
+    if (isGit) scanGitDir(root, rel(root, dir), found, budget);
     for (const name of names) {
+      if (isGit && (name === 'objects' || name === 'modules')) continue;
       budget.take();
       const path = join(dir, name);
       const kind = kindOf(path);
-      if (kind === 'dir') walk(path);
-      else if (kind !== null) found.set(rel(root, path), kind);
+      if (kind === 'dir') walk(path, underGit || isGit);
+      else if (kind !== null && !underGit && !isGit) found.set(rel(root, path), kind);
     }
   };
-  walk(hit.path);
+  walk(hit.path, false);
 }
 
-function scanFixedAll(root: string, found: Map<string, Kind>, prefix = ''): void {
-  const budget = new Budget(GUARD_FIXED_MAX, 'fixed paths');
-  scanGitDir(root, prefix + '.git', found, budget);
+/** Each fixed item has its own budget, so a flooded one cannot hide a change
+ *  to another. `onError` lets a restore go on with the other items. */
+function scanFixedAll(
+  root: string, found: Map<string, Kind>, onError: (item: string, err: unknown) => void = (_i, err) => { throw err; },
+): void {
+  const item = (name: string, scan: (budget: Budget) => void): void => {
+    try { scan(new Budget(guardLimits.fixed, name)); } catch (err) { onError(name, err); }
+  };
+  item('.git', (budget) => {
+    // `.git` itself matters when it is not a folder (a `gitdir:` file or a link).
+    const hit = stopAt(root, '.git');
+    if (hit && hit.kind !== 'dir') found.set(rel(root, hit.path), hit.kind);
+    else scanGitDir(root, '.git', found, budget);
+  });
   for (const file of GUARDED_FILES) {
-    // `.git` itself only matters when it is not a folder (a `gitdir:` file or a link).
-    if (file === '.git') {
-      const hit = stopAt(root, prefix + '.git');
-      if (hit && hit.kind !== 'dir') found.set(rel(root, hit.path), hit.kind);
-      continue;
-    }
-    scanFixed(root, prefix + file, false, found, budget);
+    if (file !== '.git') item(file, (budget) => scanFixed(root, file, false, found, budget));
   }
-  for (const dir of GUARDED_DIRS) scanFixed(root, prefix + dir, true, found, budget);
+  for (const dir of GUARDED_DIRS) item(dir, (budget) => scanFixed(root, dir, true, found, budget));
 }
 
 /** Instruction files and nested repositories in subfolders. */
 function scanDeep(root: string, found: Map<string, Kind>): void {
-  const budget = new Budget(GUARD_WALK_MAX, 'project tree');
-  const nestedGit = new Budget(GUARD_FIXED_MAX, 'nested repositories');
+  const budget = new Budget(guardLimits.walk, 'project tree');
+  const nestedGit = new Budget(guardLimits.fixed, 'nested repositories');
   const deep = (dir: string): void => {
     let names: string[];
     try { names = readdirSync(dir); } catch { return; }
@@ -210,7 +223,7 @@ export function restore(root: string, before: Snapshot): GuardReport {
   const failed = new Set<string>();
   const now = new Map<string, Kind>();
   // The fixed paths always get their own scan; a flooded tree fails only the deep one.
-  try { scanFixedAll(root, now); } catch { failed.add('(fixed paths)'); }
+  scanFixedAll(root, now, (item) => { failed.add(`(fixed paths: ${item})`); });
   try { scanDeep(root, now); } catch { failed.add('(project tree)'); }
 
   // Made by the job, or no longer a plain file: remove. Links are removed,

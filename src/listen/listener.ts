@@ -320,7 +320,9 @@ export class Listener {
       }
       // A block holds the folder, not the name: another project name for
       // the same folder, a folder inside it or one around it is refused too.
-      if (Object.keys(this.state.blocked).some((path) => overlaps(path, project.realPath))) {
+      // A key that is not an absolute path is not a folder this version wrote:
+      // it blocks every project rather than none.
+      if (Object.keys(this.state.blocked).some((path) => !isAbsolute(path) || overlaps(path, project.realPath))) {
         this.finish(id, record, 'refused', { reason: 'project_blocked' });
         continue;
       }

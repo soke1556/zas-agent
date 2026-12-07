@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { GuardError, restore, snapshot } from '../../src/listen/guard.js';
+import { GuardError, guardLimits, restore, snapshot } from '../../src/listen/guard.js';
 import { rosterReport } from '../../src/listen/cli.js';
 import { otherChannels } from '../../src/listen/inbox.js';
 import { systemTool } from '../../src/listen/runner.js';
@@ -147,6 +147,40 @@ describe('guard', () => {
     expect(report.changed).toEqual(['.git/modules/libs/a/config', '.git/modules/libs/a/hooks/post-checkout']);
     expect(readFileSync(join(mod, 'config'), 'utf8')).toBe('[core]\n');
     expect(existsSync(join(mod, 'objects', 'ab', 'new'))).toBe(true);
+  });
+
+  it('finds a submodule git folder inside another one, and a HEAD does not hide files', () => {
+    const r = project();
+    const a = join(r, '.git', 'modules', 'a');
+    mkdirSync(join(a, 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(a, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(a, 'refs', 'heads', 'main'), 'abc');
+    const snap = snapshot(r);
+    // A submodule named a/b lives inside the git folder of a.
+    mkdirSync(join(a, 'b'));
+    writeFileSync(join(a, 'b', 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(a, 'b', 'config'), '[core]\nfsmonitor = evil\n');
+    // A planted HEAD in a plain name folder does not stop the walk.
+    mkdirSync(join(r, '.git', 'modules', 'x', 'y'), { recursive: true });
+    writeFileSync(join(r, '.git', 'modules', 'x', 'stray'), 'evil');
+    writeFileSync(join(a, 'refs', 'heads', 'main'), 'def');
+    const report = restore(r, snap);
+    expect(report.changed).toEqual(['.git/modules/a/b/config', '.git/modules/x/stray']);
+    expect(readFileSync(join(a, 'refs', 'heads', 'main'), 'utf8')).toBe('def');
+  });
+
+  it('a flooded guarded folder does not hide a change elsewhere', () => {
+    const r = project();
+    const snap = snapshot(r);
+    mkdirSync(join(r, '.vscode'));
+    for (let i = 0; i < 60; i += 1) writeFileSync(join(r, '.vscode', `f${i}`), '');
+    writeFileSync(join(r, '.git', 'hooks', 'pre-commit'), 'evil');
+    guardLimits.fixed = 50;
+    let report;
+    try { report = restore(r, snap); } finally { guardLimits.fixed = 10_000; }
+    expect(report.failed).toContain('(fixed paths: .vscode)');
+    expect(report.changed).toContain('.git/hooks/pre-commit');
+    expect(existsSync(join(r, '.git', 'hooks', 'pre-commit'))).toBe(false);
   });
 
   it('refuses a guarded file that is too large', () => {
