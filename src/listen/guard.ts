@@ -7,7 +7,7 @@
 //
 // No link is ever followed: a link (or junction) on the way to a guarded path
 // is itself the guarded entry, so a restore never writes through it.
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, type Dirent } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
 /** Parts of a git folder that can make git run code or read another place:
@@ -134,22 +134,39 @@ function scanGitDir(root: string, gitRel: string, found: Map<string, Kind>, budg
   // below a git folder are ordinary git state and are not recorded; only the
   // guarded parts of each git folder found are. Files outside every git
   // folder (where only the parts of a name with `/` should be) are recorded.
-  const walk = (dir: string, underGit: boolean): void => {
+  // The `modules` folder itself is never a git folder: a HEAD there is a
+  // plain file the job made, and is recorded like any other.
+  const walk = (dir: string, underGit: boolean, top: boolean): void => {
     let names: string[];
     try { names = readdirSync(dir); } catch { return; }
-    const isGit = names.includes('HEAD');
-    // `modules` is walked by the nested scanGitDir; `objects` is never walked.
+    const isGit = !top && names.includes('HEAD');
+    // `modules` is walked by the nested scanGitDir.
     if (isGit) scanGitDir(root, rel(root, dir), found, budget);
     for (const name of names) {
-      if (isGit && (name === 'objects' || name === 'modules')) continue;
-      budget.take();
+      if (isGit && name === 'modules') continue;
       const path = join(dir, name);
+      if (isGit && name === 'objects') { objectFolders(path); continue; }
+      budget.take();
       const kind = kindOf(path);
-      if (kind === 'dir') walk(path, underGit || isGit);
+      if (kind === 'dir') walk(path, underGit || isGit, false);
       else if (kind !== null && !underGit && !isGit) found.set(rel(root, path), kind);
     }
   };
-  walk(hit.path, false);
+  // An object store holds many files and few folders. Its files are not
+  // looked at; its folders are searched for a git folder (a submodule named
+  // `a/objects/b` lives there), and a link there is recorded: git never
+  // makes one.
+  const objectFolders = (dir: string): void => {
+    let entries: Dirent[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    if (entries.some((e) => e.name === 'HEAD')) { walk(dir, true, false); return; }
+    for (const e of entries) {
+      const path = join(dir, e.name);
+      if (e.isSymbolicLink()) { budget.take(); found.set(rel(root, path), 'link'); }
+      else if (e.isDirectory()) { budget.take(); objectFolders(path); }
+    }
+  };
+  walk(hit.path, false, true);
 }
 
 /** Each fixed item has its own budget, so a flooded one cannot hide a change

@@ -366,8 +366,10 @@ Rules checked at start (the listener does not start if one fails):
   `.git/objects/info/alternates`, and everything under `.git/hooks`,
   `.git/info` and `.git/worktrees`; the same parts of every submodule git
   folder under `.git/modules`, found by its `HEAD` file at any depth, also
-  inside another submodule's folder, without walking objects; a file under
-  `.git/modules` outside every git folder is guarded too), everything under
+  inside another submodule's folder or its object store, whose folders (not
+  files) are searched; `.git/modules` itself never counts as a git folder,
+  and a file or link under it outside every git folder, a `HEAD` there
+  included, is guarded too), everything under
   `.claude`, `.codex`,
   `.agents`, `.vscode`, `.idea` and `.husky`; and in any subfolder,
   `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.gitmodules`,

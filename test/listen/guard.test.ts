@@ -169,6 +169,29 @@ describe('guard', () => {
     expect(readFileSync(join(a, 'refs', 'heads', 'main'), 'utf8')).toBe('def');
   });
 
+  it('a HEAD planted in .git/modules does not hide a submodule named objects', () => {
+    const r = project();
+    mkdirSync(join(r, '.git', 'modules'), { recursive: true });
+    const snap = snapshot(r);
+    writeFileSync(join(r, '.git', 'modules', 'HEAD'), 'ref: refs/heads/main\n');
+    const sub = join(r, '.git', 'modules', 'objects');
+    mkdirSync(sub);
+    writeFileSync(join(sub, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(sub, 'config'), '[core]\nfsmonitor = evil\n');
+    // And one inside a real submodule's object store.
+    const a = join(r, '.git', 'modules', 'a');
+    mkdirSync(join(a, 'objects', 'deep'), { recursive: true });
+    writeFileSync(join(a, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(a, 'objects', 'deep', 'HEAD'), 'x');
+    writeFileSync(join(a, 'objects', 'deep', 'config'), 'evil');
+    const report = restore(r, snap);
+    expect(report.changed).toEqual(expect.arrayContaining([
+      '.git/modules/HEAD', '.git/modules/objects/config', '.git/modules/a/objects/deep/config',
+    ]));
+    expect(existsSync(join(sub, 'config'))).toBe(false);
+    expect(existsSync(join(a, 'objects', 'deep', 'config'))).toBe(false);
+  });
+
   it('a flooded guarded folder does not hide a change elsewhere', () => {
     const r = project();
     const snap = snapshot(r);
