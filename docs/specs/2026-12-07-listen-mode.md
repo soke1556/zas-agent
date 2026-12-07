@@ -365,8 +365,10 @@ Rules checked at start (the listener does not start if one fails):
   (`.git/config`, `.git/config.worktree`, `.git/commondir`,
   `.git/objects/info/alternates`, and everything under `.git/hooks`,
   `.git/info` and `.git/worktrees`; the same parts of every submodule git
-  folder under `.git/modules`, found by its `HEAD` file, without walking its
-  objects), everything under `.claude`, `.codex`,
+  folder under `.git/modules`, found by its `HEAD` file at any depth, also
+  inside another submodule's folder, without walking objects; a file under
+  `.git/modules` outside every git folder is guarded too), everything under
+  `.claude`, `.codex`,
   `.agents`, `.vscode`, `.idea` and `.husky`; and in any subfolder,
   `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.gitmodules`,
   `.gitattributes`, and a nested `.git` (the same git parts, or the `.git`
@@ -378,11 +380,13 @@ Rules checked at start (the listener does not start if one fails):
   restore removes it and never writes through it. Before launch the
   listener reads these files. If one is a link or not a plain file, is over
   1 MiB, or they are over 2 000 files or 8 MiB together, or a walk passes its
-  budget (10 000 entries for the fixed paths, 50 000 for the project tree),
+  budget (10 000 entries for each fixed path, 50 000 for the project tree),
   the job is not launched and ends as `failed: guard_failed`. After the
   process ends (for any reason), the listener puts back each changed or
-  removed file and removes each new one; the fixed paths are scanned apart
-  from the project tree, so flooding the tree cannot hide a change to them.
+  removed file and removes each new one. Each fixed path and the project
+  tree are scanned apart, each with its own budget, so flooding one cannot
+  hide a change to another; a scan that fails is reported in `not_restored`
+  and the others still run.
   It looks again 5 seconds later, because a process the job left behind can
   still change files; the project stays held until then. On macOS and Linux
   the listener also kills the job's process group when the CLI exits. On
