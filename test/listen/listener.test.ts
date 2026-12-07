@@ -489,6 +489,20 @@ describe('listener', () => {
     expect(ends.find((r) => r.reason === 'permission_denied')?.denied).toEqual(['Bash']);
   });
 
+  it('says in the result note what the CLI said about a failure', async () => {
+    const h = new Harness();
+    h.send(job());
+    h.send(job());
+    await h.listener.tick();
+    h.calls[0].finish({ code: 1, stdout: JSON.stringify({ type: 'result', is_error: true, result: 'Failed to authenticate: this login reached its time limit' }) });
+    h.calls[1].finish({ code: 1, stdout: 'not json' });
+    await h.settle();
+    await h.listener.flush();
+    const ends = h.zas.results().filter((r) => r.status === 'failed');
+    expect(ends.map((r) => r.reason)).toEqual(['cli_error', 'cli_error']);
+    expect(ends.map((r) => r.detail).sort()).toEqual(['Failed to authenticate: this login reached its time limit', undefined]);
+  });
+
   it('pauses launches while a channel check fails', async () => {
     const h = new Harness();
     h.zas.channelProblems = ['the inbox channel has other members'];

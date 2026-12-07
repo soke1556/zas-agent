@@ -7,7 +7,7 @@ import { parseArgs } from '../../src/cli.js';
 import { checkPaths, foldersAbove, otherWriters, ownerOf, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
 import { findCommand, machineName, nextDelay, outerModuleFolders, packageFolders, shimTarget, trustedPaths } from '../../src/listen/cli.js';
 import { FolderLock, LockHeldError, STALE_MS } from '../../src/listen/lock.js';
-import { buildLaunch, claudeSettings, LaunchError, runProcess, type LaunchInput } from '../../src/listen/runner.js';
+import { buildLaunch, claudeSettings, ERROR_DETAIL_MAX, errorLine, LaunchError, parseClaudeOutput, parseCodexOutput, runProcess, type LaunchInput } from '../../src/listen/runner.js';
 import { emptyState, loadState, saveState, StateError, type WriteFs } from '../../src/listen/state.js';
 import { sendWebhook, signWebhook } from '../../src/listen/webhook.js';
 import { ZasError } from '../../src/errors.js';
@@ -61,6 +61,57 @@ describe('launch arguments', () => {
   it('refuses a mode it does not know, whatever the config object says', () => {
     const project = { ...baseConfig().projects.demo, claude: { permission_mode: 'bypassPermissions' as never } };
     expect(() => buildLaunch(input({ project }))).toThrow(LaunchError);
+  });
+});
+
+describe('Codex on Windows', () => {
+  const codex = (over: Partial<LaunchInput> = {}) => input({
+    provider: 'codex', session: undefined,
+    providerConfig: { ...baseConfig().providers.codex!, windows_sandbox: 'unelevated' },
+    ...over,
+  });
+
+  it('names the Windows sandbox, because the user config that holds it is not loaded', () => {
+    expect(buildLaunch(codex()).args).toEqual([
+      abs('bin', 'codex.js'), 'exec', '-s', 'read-only', '-c', 'windows.sandbox="unelevated"',
+      '--json', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-',
+    ]);
+  });
+
+  it('names it before `resume` too', () => {
+    const args = buildLaunch(codex({ op: 'resume', session: SESSION })).args;
+    expect(args.indexOf('-c')).toBeLessThan(args.indexOf('resume'));
+  });
+
+  it('refuses a sandbox name it does not know', () => {
+    const providerConfig = { ...baseConfig().providers.codex!, windows_sandbox: 'none" x="y' as never };
+    expect(() => buildLaunch(codex({ providerConfig }))).toThrow(LaunchError);
+  });
+});
+
+describe('what the CLI said about a failure', () => {
+  it('keeps the error text of Claude Code as one short line', () => {
+    const out = JSON.stringify({ type: 'result', is_error: true, result: 'Failed to authenticate:\n  run `claude auth login`' });
+    expect(parseClaudeOutput(out)?.error).toBe('Failed to authenticate: run `claude auth login`');
+  });
+
+  it('has no error text for a good answer', () => {
+    const out = JSON.stringify({ type: 'result', is_error: false, result: 'fine' });
+    expect(parseClaudeOutput(out)).toEqual({ ok: true, text: 'fine', denied: [] });
+  });
+
+  it('reads the error of Codex from an error event or a failed turn', () => {
+    const lines = (...events: unknown[]) => events.map((e) => JSON.stringify(e)).join('\n');
+    expect(parseCodexOutput(lines({ type: 'error', message: 'stream disconnected' }))?.error).toBe('stream disconnected');
+    expect(parseCodexOutput(lines({ type: 'turn.failed', error: { message: 'usage limit reached' } }))?.error).toBe('usage limit reached');
+    expect(parseCodexOutput(lines({ type: 'turn.completed' }))?.error).toBeUndefined();
+  });
+
+  it('cuts a long text and drops control characters', () => {
+    expect([...errorLine('x'.repeat(1000))!].length).toBe(ERROR_DETAIL_MAX + 1);
+    expect(errorLine('a\u0000b\u001b[31mc')).toBe('a b [31mc');
+    expect(errorLine('  \n ')).toBeUndefined();
+    expect(errorLine(42)).toBeUndefined();
   });
 });
 

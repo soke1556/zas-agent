@@ -508,7 +508,11 @@ export class Listener {
       } else if (parsed && parsed.denied.length > 0) {
         this.finish(id, record, 'failed', { reason: 'permission_denied', denied: parsed.denied, ...(exit !== undefined ? { exit_code: exit } : {}) });
       } else {
-        this.finish(id, record, 'failed', { reason: 'cli_error', ...(exit !== undefined ? { exit_code: exit } : {}) });
+        this.finish(id, record, 'failed', {
+          reason: 'cli_error',
+          ...(exit !== undefined ? { exit_code: exit } : {}),
+          ...(parsed?.error ? { detail: parsed.error } : {}),
+        });
       }
     }
     this.save();

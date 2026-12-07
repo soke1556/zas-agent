@@ -5,7 +5,7 @@
 // not for a note from a remote issuer.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
-import { CLAUDE_MODES, CODEX_SANDBOXES, type ProjectConfig, type ProviderConfig } from './config.js';
+import { CLAUDE_MODES, CODEX_SANDBOXES, WINDOWS_SANDBOXES, type ProjectConfig, type ProviderConfig } from './config.js';
 import { GUARDED_DIRS, GUARDED_FILES, GUARDED_NAMES } from './guard.js';
 import type { Op, Provider } from './job.js';
 
@@ -93,6 +93,13 @@ export function buildLaunch(input: LaunchInput): LaunchSpec {
     // `-s` belongs to `exec`: `exec resume` has no sandbox option of its own,
     // so the flag must come before `resume`.
     args.push('exec', '-s', sandbox);
+    // On Windows the sandbox itself is named in the user config, which the
+    // listener does not load. With none named, Codex refuses every command.
+    const windows = providerConfig.windows_sandbox;
+    if (windows !== undefined) {
+      if (!WINDOWS_SANDBOXES.includes(windows)) throw new LaunchError('bad Windows sandbox');
+      args.push('-c', `windows.sandbox="${windows}"`);
+    }
     if (op === 'resume') {
       if (!session || !UUID_RE.test(session)) throw new LaunchError('bad thread id');
       args.push('resume', session);
@@ -249,6 +256,20 @@ export interface ParsedOutput {
   ok: boolean;
   text: string;
   denied: string[];
+  /** What the CLI itself said about a failure: one line, cut short. */
+  error?: string;
+}
+
+export const ERROR_DETAIL_MAX = 300;
+
+/** One short line of printable text, or undefined when nothing is left. */
+export function errorLine(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  // eslint-disable-next-line no-control-regex
+  const line = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!line) return undefined;
+  const chars = [...line];
+  return chars.length > ERROR_DETAIL_MAX ? `${chars.slice(0, ERROR_DETAIL_MAX).join('')}…` : line;
 }
 
 /** Claude Code's `--output-format json`: one object at the end. */
@@ -266,10 +287,13 @@ export function parseClaudeOutput(stdout: string): ParsedOutput | null {
       .filter((n): n is string => typeof n === 'string')
       .map((n) => n.slice(0, 64)))].slice(0, 20)
     : [];
+  const ok = o.is_error !== true && o.type === 'result';
+  const error = ok ? undefined : errorLine(o.result);
   return {
-    ok: o.is_error !== true && o.type === 'result',
+    ok,
     text: typeof o.result === 'string' ? o.result : '',
     denied,
+    ...(error ? { error } : {}),
   };
 }
 
@@ -291,6 +315,7 @@ export function parseCodexOutput(stdout: string): ParsedOutput | null {
   let failed = false;
   let completed = false;
   let any = false;
+  let error: string | undefined;
   for (const line of stdout.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -303,8 +328,13 @@ export function parseCodexOutput(stdout: string): ParsedOutput | null {
       const item = o.item as Record<string, unknown>;
       if (item.type === 'agent_message' && typeof item.text === 'string') text = item.text;
     } else if (o.type === 'turn.completed') completed = true;
-    else if (o.type === 'turn.failed' || o.type === 'error') failed = true;
+    else if (o.type === 'turn.failed' || o.type === 'error') {
+      failed = true;
+      const inner = o.error && typeof o.error === 'object' ? (o.error as Record<string, unknown>).message : undefined;
+      error = errorLine(o.message) ?? errorLine(inner) ?? error;
+    }
   }
   if (!any) return null;
-  return { ok: completed && !failed, text, denied: [] };
+  const ok = completed && !failed;
+  return { ok, text, denied: [], ...(!ok && error ? { error } : {}) };
 }

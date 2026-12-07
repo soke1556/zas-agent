@@ -52,7 +52,13 @@ export interface ProviderConfig {
   /** `node` when the command is a script the listener runs with its own Node. */
   runner: 'native' | 'node';
   env: string[];
+  /** Codex on Windows only: the sandbox that runs its commands. The user
+   *  config that would name it is not loaded, so the listener names it. */
+  windows_sandbox?: WindowsSandbox;
 }
+
+export const WINDOWS_SANDBOXES = ['unelevated', 'elevated'] as const;
+export type WindowsSandbox = (typeof WINDOWS_SANDBOXES)[number];
 
 export interface WebhookConfig {
   url: string;
@@ -243,7 +249,7 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
       if (entry === undefined) continue;
       const where = `providers.${name}`;
       if (!isObject(entry)) { problems.push(`${where} must be an object`); continue; }
-      unknownKeys(entry, ['command', 'env'], where, problems);
+      unknownKeys(entry, name === 'codex' ? ['command', 'env', 'windows_sandbox'] : ['command', 'env'], where, problems);
       const command = entry.command;
       if (typeof command !== 'string' || !isAbsolute(command)) { problems.push(`${where}.command must be an absolute path`); continue; }
       const real = fs.realpath(command);
@@ -263,7 +269,14 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
           if (/^ZAS_/i.test(n)) { problems.push(`${where}.env: "${n}" is a Zas variable and is never passed`); return false; }
           return true;
         });
-      providers[name] = { command: real, runner, env };
+      let windowsSandbox: WindowsSandbox | undefined;
+      if (name === 'codex') {
+        const chosen = entry.windows_sandbox;
+        if (chosen !== undefined && !WINDOWS_SANDBOXES.includes(chosen as WindowsSandbox)) {
+          problems.push(`${where}.windows_sandbox must be "unelevated" or "elevated"`);
+        } else if (fs.platform === 'win32') windowsSandbox = (chosen as WindowsSandbox | undefined) ?? 'unelevated';
+      }
+      providers[name] = { command: real, runner, env, ...(windowsSandbox ? { windows_sandbox: windowsSandbox } : {}) };
     }
   }
 

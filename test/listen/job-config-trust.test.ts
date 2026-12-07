@@ -115,6 +115,17 @@ describe('config', () => {
     expect(warnings.join(' ')).toMatch(/allow_single_channel is on/);
   });
 
+  it('names the unelevated Windows sandbox for Codex unless the file names one', () => {
+    const codex = (over: Record<string, unknown> = {}) => ({ providers: { codex: { command: abs('bin', 'codex.js'), ...over } } });
+    expect(parseConfig(rawConfig(codex()), FS).config.providers.codex?.windows_sandbox).toBe('unelevated');
+    expect(parseConfig(rawConfig(codex({ windows_sandbox: 'elevated' })), FS).config.providers.codex?.windows_sandbox).toBe('elevated');
+    const linux: ConfigFs = { ...FS, platform: 'linux' };
+    expect(parseConfig(rawConfig(codex()), linux).config.providers.codex?.windows_sandbox).toBeUndefined();
+    expect(problems(rawConfig(codex({ windows_sandbox: 'none' }))).join(' ')).toMatch(/windows_sandbox must be/);
+    expect(problems(rawConfig({ providers: { claude: { command: abs('bin', 'claude.exe'), windows_sandbox: 'elevated' } } })).join(' '))
+      .toMatch(/unknown field "windows_sandbox"/);
+  });
+
   it('allows plain http only to localhost', () => {
     expect(problems(rawConfig({ webhook: { url: 'http://127.0.0.1:8080/x', secret_env: 'HOOK' } }))).toEqual([]);
   });

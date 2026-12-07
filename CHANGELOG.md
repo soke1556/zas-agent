@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-07
+
+### Fixed
+
+- Listen mode: a Codex job on Windows could not run any command ("blocked by
+  policy"), so it could not read a file. The listener does not load the Codex
+  user config, and on Windows that file names the sandbox. The listener now
+  names it (`unelevated` by default; set `providers.codex.windows_sandbox` to
+  `elevated` to use the other one).
+- Listen mode: a failed job said only `cli_error` and an exit code. The
+  result note now also holds `detail`, one short line with the error the CLI
+  itself reported (for example an expired sign-in).
+
 ## [0.13.1] - 2026-12-07
 
 ### Added
@@ -444,7 +457,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two separate identities that cannot read each other's keys.
 - Install snippets for Claude Code and Codex, printed by `zas-agent pair`.
 
-[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.13.2...HEAD
+[0.13.2]: https://github.com/soke1556/zas-agent/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/soke1556/zas-agent/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/soke1556/zas-agent/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/soke1556/zas-agent/compare/v0.12.0...v0.12.1

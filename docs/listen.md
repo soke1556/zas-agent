@@ -94,6 +94,11 @@ can send to, list only the agents you want as issuers.
 
    Rules the listener holds to:
    - `bypassPermissions` and `danger-full-access` are refused.
+   - Codex on Windows runs its commands in a Windows sandbox. The listener
+     names it, because it does not load your Codex config. The default is
+     `"unelevated"`, which needs no setup. To use the other one, add
+     `"windows_sandbox": "elevated"` to `providers.codex`; it needs the
+     one-time administrator setup of Codex.
    - `acceptEdits` and `workspace-write` change files. An issuer can use them
      only with `"allow_write": true`.
    - A child process gets a short list of environment variables (PATH, home
