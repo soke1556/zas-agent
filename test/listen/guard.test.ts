@@ -109,6 +109,26 @@ describe('guard', () => {
     expect(existsSync(join(r, 'other', '.git'))).toBe(false);
   });
 
+  it('guards git info, worktrees and per-worktree config, also in nested repositories', () => {
+    const r = project();
+    mkdirSync(join(r, 'vendor', 'lib', '.git'), { recursive: true });
+    const snap = snapshot(r);
+    mkdirSync(join(r, '.git', 'info'));
+    writeFileSync(join(r, '.git', 'info', 'attributes'), '* filter=evil');
+    writeFileSync(join(r, '.git', 'config.worktree'), '[core]\nfsmonitor = evil\n');
+    mkdirSync(join(r, 'vendor', 'lib', '.git', 'worktrees', 'w'), { recursive: true });
+    writeFileSync(join(r, 'vendor', 'lib', '.git', 'worktrees', 'w', 'config.worktree'), 'evil');
+    writeFileSync(join(r, 'vendor', 'lib', '.git', 'commondir'), '../../elsewhere');
+    writeFileSync(join(r, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const report = restore(r, snap);
+    expect(report.changed).toEqual([
+      '.git/config.worktree', '.git/info/attributes',
+      'vendor/lib/.git/commondir', 'vendor/lib/.git/worktrees/w/config.worktree',
+    ]);
+    // Ordinary git state is not guarded.
+    expect(existsSync(join(r, '.git', 'HEAD'))).toBe(true);
+  });
+
   it('refuses a guarded file that is too large', () => {
     const r = project();
     writeFileSync(join(r, 'CLAUDE.md'), Buffer.alloc(1024 * 1024 + 1));

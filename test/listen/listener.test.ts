@@ -197,6 +197,39 @@ describe('listener', () => {
     await h.listener.flush();
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guarded_files_changed', guarded: ['AGENTS.md'] });
     expect(h.logs.some(([e]) => e === 'guard_late_change')).toBe(true);
+    expect(h.state.blocked.rw).toMatchObject({ why: 'late_change' });
+    // No job, read-only or not, uses a blocked project.
+    h.send(job({ project: 'rw', conversation: 'after', job: 'job-after' }));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(1);
+    expect(h.zas.results().at(-1)).toMatchObject({ job: 'job-after', status: 'refused', reason: 'project_blocked' });
+  });
+
+  it('blocks the project when the guard could not put everything back', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    h.guardReport = { changed: ['sub/.git/config'], failed: ['(project tree)'] };
+    h.send(job({ project: 'rw' }));
+    await h.listener.tick();
+    h.calls[0].finish(claudeDone('edited'));
+    await h.settle();
+    await h.listener.flush();
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', not_restored: ['(project tree)'] });
+    expect(h.state.blocked.rw).toMatchObject({ why: 'not_restored' });
+  });
+
+  it('does not block a project whose guarded change was put back in full', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    h.guardReport = { changed: ['AGENTS.md'], failed: [] };
+    h.send(job({ project: 'rw' }));
+    await h.listener.tick();
+    h.calls[0].finish(claudeDone('edited'));
+    await h.settle();
+    expect(h.state.blocked).toEqual({});
   });
 
   it('refuses a write job when the snapshot fails, and never launches it', async () => {

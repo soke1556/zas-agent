@@ -10,13 +10,21 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
+/** Parts of a git folder that can make git run code or read another place:
+ *  config (also per worktree), hooks, info (attributes, exclude), the link to a
+ *  shared folder, other object stores, and linked worktrees. Objects, refs,
+ *  logs and the index change with ordinary git work and stay unguarded. */
+export const GIT_FILES = ['config', 'config.worktree', 'commondir', 'objects/info/alternates'];
+export const GIT_DIRS = ['hooks', 'info', 'worktrees'];
 /** Single files, relative to the project root. */
 export const GUARDED_FILES = [
-  '.git', '.git/config', '.gitmodules', '.gitattributes',
+  '.git', ...GIT_FILES.map((f) => `.git/${f}`), '.gitmodules', '.gitattributes',
   '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md',
 ];
 /** Whole folders, relative to the project root. */
-export const GUARDED_DIRS = ['.claude', '.codex', '.agents', '.git/hooks', '.vscode', '.idea', '.husky'];
+export const GUARDED_DIRS = [
+  '.claude', '.codex', '.agents', ...GIT_DIRS.map((d) => `.git/${d}`), '.vscode', '.idea', '.husky',
+];
 /** Names guarded at any depth (instruction files of a subfolder). */
 export const GUARDED_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.gitmodules', '.gitattributes']);
 /** Folders the deep walk does not enter. A nested `.git` is guarded instead. */
@@ -136,11 +144,11 @@ function scanDeep(root: string, found: Map<string, Kind>): void {
       const path = join(dir, name);
       const kind = kindOf(path);
       if (dir !== root && name === '.git') {
-        // A nested repository: its config and hooks run git code too.
+        // A nested repository: the same parts can make git run code there.
         if (kind === 'dir') {
           const sub = rel(root, path);
-          scanFixed(root, `${sub}/config`, false, found, nestedGit);
-          scanFixed(root, `${sub}/hooks`, true, found, nestedGit);
+          for (const f of GIT_FILES) scanFixed(root, `${sub}/${f}`, false, found, nestedGit);
+          for (const d of GIT_DIRS) scanFixed(root, `${sub}/${d}`, true, found, nestedGit);
         } else if (kind !== null) found.set(rel(root, path), kind);
         continue;
       }

@@ -83,16 +83,22 @@ its config file. The design and the security review are in
      trust with that. `listen check` warns about it.
    - A write job must not change agent instructions, agent or editor
      settings, or git hooks and config: `AGENTS.md`, `CLAUDE.md`,
-     `CLAUDE.local.md`, `.gitmodules`, `.gitattributes` and nested `.git`
-     config and hooks (at any depth), `.mcp.json`, `.git/config`, and the
-     folders `.claude`, `.codex`, `.agents`, `.git/hooks`, `.vscode`, `.idea`
-     and `.husky`. The listener copies these files before the job, puts them
-     back after it, and checks again 5 seconds later. A project where one of
-     them is a link is refused for write jobs.
+     `CLAUDE.local.md`, `.gitmodules`, `.gitattributes`, `.mcp.json`, the
+     folders `.claude`, `.codex`, `.agents`, `.vscode`, `.idea` and `.husky`,
+     and in every `.git` folder (also nested ones) `config`,
+     `config.worktree`, `commondir`, `objects/info/alternates`, `hooks`,
+     `info` and `worktrees`. The listener copies these files before the job,
+     puts them back after it, and checks again 5 seconds later. A project
+     where one of them is a link is refused for write jobs.
      If the job changed one, the job ends as `failed` with reason
      `guarded_files_changed`, and its answer is not sent. Other files (build
      scripts, tests) are not guarded: review a write project before you run
      its code.
+   - If the listener could not put every guarded file back, or a file changed
+     after the job ended, it **blocks the project**. Every later job there is
+     refused with `project_blocked`, read-only jobs too. `listen status` shows
+     it. Check the project by hand, stop the listener, then run
+     `zas-agent listen unblock --profile <name>`.
 
 3. Check it:
 
