@@ -4,7 +4,7 @@ import { GuardError, type GuardReport } from '../../src/listen/guard.js';
 import { Listener, overlaps, type ListenerDeps } from '../../src/listen/listener.js';
 import type { LaunchSpec, RunOptions, RunOutcome } from '../../src/listen/runner.js';
 import { emptyState, type ListenState } from '../../src/listen/state.js';
-import { baseConfig, FakeZas, ISSUER, job, OTHER, row, sealed, T0 } from './helpers.js';
+import { baseConfig, FakeZas, ISSUER, job, OTHER, row, sealed, T0, abs, WIN } from './helpers.js';
 
 interface Call { spec: LaunchSpec; prompt: string; options: RunOptions; finish(o: Partial<RunOutcome>): void }
 
@@ -64,9 +64,9 @@ class Harness {
         },
       },
       delay: async () => {},
-      claudeFiles: { mcp: 'C:\\p\\mcp.json', settings: 'C:\\p\\settings.json' },
-      nodePath: 'C:\\node\\node.exe',
-      env: { PATH: 'C:\\bin', HOOK_SECRET: 's3cret', ZAS_TOKEN: 'x' },
+      claudeFiles: { mcp: abs('p', 'mcp.json'), settings: abs('p', 'settings.json') },
+      nodePath: abs('node', 'node.exe'),
+      env: { PATH: abs('bin'), HOOK_SECRET: 's3cret', ZAS_TOKEN: 'x' },
       uuid: () => `00000000-0000-4000-8000-${String(++this.uuids).padStart(12, '0')}`,
     };
     return new Listener(deps);
@@ -143,8 +143,8 @@ describe('listener', () => {
     const thread = '019a0000-0000-7000-8000-000000000001';
     h.send(job({ provider: 'codex', conversation: 'cx' }));
     await h.listener.tick();
-    expect(h.calls[0].spec.file).toBe('C:\\node\\node.exe');
-    expect(h.calls[0].spec.args).toEqual(['C:\\bin\\codex.js', 'exec', '-s', 'read-only', '--json', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-']);
+    expect(h.calls[0].spec.file).toBe(abs('node', 'node.exe'));
+    expect(h.calls[0].spec.args).toEqual([abs('bin', 'codex.js'), 'exec', '-s', 'read-only', '--json', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-']);
     h.calls[0].options.onLine?.(JSON.stringify({ type: 'thread.started', thread_id: thread }));
     h.calls[0].finish(codexDone(thread, 'ok'));
     await h.settle();
@@ -162,11 +162,11 @@ describe('listener', () => {
     const j = job({ project: 'rw', provider: 'codex' });
     h.send(j);
     await h.listener.tick();
-    expect(h.snapshots).toEqual(['C:\\work\\rw']);
+    expect(h.snapshots).toEqual([abs('work', 'rw')]);
     h.calls[0].finish(codexDone('019a0000-0000-7000-8000-000000000009', 'did it'));
     await h.settle();
     await h.listener.flush();
-    expect(h.restores).toEqual(['C:\\work\\rw', 'C:\\work\\rw']);
+    expect(h.restores).toEqual([abs('work', 'rw'), abs('work', 'rw')]);
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guarded_files_changed', guarded: ['.git/hooks/pre-commit'] });
     expect(JSON.stringify(h.zas.results())).not.toContain('did it');
   });
@@ -181,7 +181,7 @@ describe('listener', () => {
     h.calls[0].finish(claudeDone('edited'));
     await h.settle();
     await h.listener.flush();
-    expect(h.restores).toEqual(['C:\\work\\rw', 'C:\\work\\rw']);
+    expect(h.restores).toEqual([abs('work', 'rw'), abs('work', 'rw')]);
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'done', result: 'edited' });
   });
 
@@ -197,7 +197,7 @@ describe('listener', () => {
     await h.listener.flush();
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guarded_files_changed', guarded: ['AGENTS.md'] });
     expect(h.logs.some(([e]) => e === 'guard_late_change')).toBe(true);
-    expect(h.state.blocked['C:\\work\\rw']).toMatchObject({ why: 'late_change', project: 'rw' });
+    expect(h.state.blocked[abs('work', 'rw')]).toMatchObject({ why: 'late_change', project: 'rw' });
     // No job, read-only or not, uses a blocked project.
     h.send(job({ project: 'rw', conversation: 'after', job: 'job-after' }));
     await h.listener.tick();
@@ -217,15 +217,15 @@ describe('listener', () => {
     await h.settle();
     await h.listener.flush();
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', not_restored: ['(project tree)'] });
-    expect(h.state.blocked['C:\\work\\rw']).toMatchObject({ why: 'not_restored' });
+    expect(h.state.blocked[abs('work', 'rw')]).toMatchObject({ why: 'not_restored' });
   });
 
   it('refuses another project name for a blocked folder or a folder inside it', async () => {
     const config = baseConfig();
-    config.projects.alias = { ...config.projects.demo, path: 'C:\\alias', realPath: 'C:\\work\\rw\\sub' };
+    config.projects.alias = { ...config.projects.demo, path: abs('alias'), realPath: abs('work', 'rw', 'sub') };
     config.issuers[0].projects.push('alias');
     const h = new Harness(config);
-    h.state.blocked['C:\\work\\rw'] = { at: T0, job: 'old', project: 'rw', why: 'not_restored' };
+    h.state.blocked[abs('work', 'rw')] = { at: T0, job: 'old', project: 'rw', why: 'not_restored' };
     h.send(job({ project: 'alias' }));
     await h.listener.tick();
     await h.listener.flush();
@@ -234,11 +234,11 @@ describe('listener', () => {
   });
 
   it('tells whether two folders overlap', () => {
-    expect(overlaps('C:\\work\\rw', 'C:\\work\\rw')).toBe(true);
-    expect(overlaps('C:\\work\\rw', 'C:\\work\\rw\\sub')).toBe(true);
-    expect(overlaps('C:\\work\\rw\\sub', 'C:\\work')).toBe(true);
-    expect(overlaps('C:\\work\\rw', 'C:\\work\\rw2')).toBe(false);
-    expect(overlaps('C:\\work\\rw', 'C:\\other')).toBe(false);
+    expect(overlaps(abs('work', 'rw'), abs('work', 'rw'))).toBe(true);
+    expect(overlaps(abs('work', 'rw'), abs('work', 'rw', 'sub'))).toBe(true);
+    expect(overlaps(abs('work', 'rw', 'sub'), abs('work'))).toBe(true);
+    expect(overlaps(abs('work', 'rw'), abs('work', 'rw2'))).toBe(false);
+    expect(overlaps(abs('work', 'rw'), abs('other'))).toBe(false);
   });
 
   it('does not block a project whose guarded change was put back in full', async () => {
@@ -275,38 +275,38 @@ describe('listener', () => {
     h.send(job({ project: 'demo', conversation: 'r1' }));
     await h.listener.tick();
     // The second write job waits; a job in another project does not.
-    expect(h.calls.map((c) => c.spec.cwd)).toEqual(['C:\\work\\rw', 'C:\\work\\demo']);
+    expect(h.calls.map((c) => c.spec.cwd)).toEqual([abs('work', 'rw'), abs('work', 'demo')]);
     h.calls[0].finish(claudeDone('one'));
     h.calls[1].finish(claudeDone('two'));
     await h.settle();
     await h.listener.tick();
     expect(h.calls).toHaveLength(3);
-    expect(h.calls[2].spec.cwd).toBe('C:\\work\\rw');
+    expect(h.calls[2].spec.cwd).toBe(abs('work', 'rw'));
   });
 
   it('holds a write job while a job runs in a folder that overlaps, under another name', async () => {
     const config = baseConfig();
     config.issuers[0].allow_write = true;
     // A second name for a folder inside `rw`, read-only.
-    config.projects.inner = { ...config.projects.demo, path: 'C:\\inner', realPath: 'C:\\work\\rw\\sub' };
+    config.projects.inner = { ...config.projects.demo, path: abs('inner'), realPath: abs('work', 'rw', 'sub') };
     // A second name for the `rw` folder itself, with write modes.
-    config.projects.twin = { ...config.projects.rw, path: 'C:\\twin' };
+    config.projects.twin = { ...config.projects.rw, path: abs('twin') };
     config.issuers[0].projects.push('inner', 'twin');
     const h = new Harness(config);
     h.send(job({ project: 'rw', conversation: 'w1' }));
     h.send(job({ project: 'twin', conversation: 'w2' }));
     h.send(job({ project: 'inner', conversation: 'r1' }));
     await h.listener.tick();
-    expect(h.calls.map((c) => c.spec.cwd)).toEqual(['C:\\work\\rw']);
+    expect(h.calls.map((c) => c.spec.cwd)).toEqual([abs('work', 'rw')]);
     h.calls[0].finish(claudeDone('one'));
     await h.settle();
     await h.listener.tick();
     // The twin write job runs next; the read job inside its folder still waits.
-    expect(h.calls.map((c) => c.spec.cwd)).toEqual(['C:\\work\\rw', 'C:\\work\\rw']);
+    expect(h.calls.map((c) => c.spec.cwd)).toEqual([abs('work', 'rw'), abs('work', 'rw')]);
     h.calls[1].finish(claudeDone('two'));
     await h.settle();
     await h.listener.tick();
-    expect(h.calls[2].spec.cwd).toBe('C:\\work\\rw\\sub');
+    expect(h.calls[2].spec.cwd).toBe(abs('work', 'rw', 'sub'));
   });
 
   it('blocks the folder of a write job that a crash cut off before the restore', async () => {
@@ -316,11 +316,11 @@ describe('listener', () => {
     const j = job({ project: 'rw' });
     h.send(j);
     await h.listener.tick();
-    expect(h.state.jobs[j.job].guarded).toBe('C:\\work\\rw');
+    expect(h.state.jobs[j.job].guarded).toBe(abs('work', 'rw'));
     h.restart();
     expect(h.state.jobs[j.job].phase).toBe('interrupted');
     expect(h.state.jobs[j.job].guarded).toBeUndefined();
-    expect(h.state.blocked['C:\\work\\rw']).toMatchObject({ job: j.job, project: 'rw', why: 'interrupted' });
+    expect(h.state.blocked[abs('work', 'rw')]).toMatchObject({ job: j.job, project: 'rw', why: 'interrupted' });
     h.send(job({ project: 'rw' }));
     await h.listener.tick();
     await h.listener.flush();
@@ -455,7 +455,7 @@ describe('listener', () => {
     expect(h.zas.results().at(-1)).toMatchObject({ reason: 'config_changed' });
 
     const h2 = new Harness();
-    h2.realpaths.set('C:\\work\\demo', 'D:\\elsewhere');
+    h2.realpaths.set(abs('work', 'demo'), 'D:\\elsewhere');
     h2.send(job());
     await h2.listener.tick();
     expect(h2.zas.results().at(-1)).toMatchObject({ reason: 'project_moved' });

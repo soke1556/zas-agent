@@ -3,7 +3,7 @@ import { ListenConfigError, parseConfig, type ConfigFs } from '../../src/listen/
 import { clip, parseJob, zonedTime } from '../../src/listen/job.js';
 import { emptyState } from '../../src/listen/state.js';
 import { assessJob, assessRow, countRate, grantLive, unmodified, type Issuer } from '../../src/listen/trust.js';
-import { baseConfig, ISSUER, job, OTHER, OWNER, row, sealed, SELF, T0 } from './helpers.js';
+import { baseConfig, ISSUER, job, OTHER, OWNER, row, sealed, SELF, T0, abs, WIN } from './helpers.js';
 
 describe('job wire format', () => {
   it('parses a well-formed job', () => {
@@ -58,13 +58,13 @@ function rawConfig(over: Record<string, unknown> = {}): string {
     inbox: 'Jobs',
     results: 'Job results',
     issuers: [{ agent_uid: ISSUER, label: 'mac', projects: ['demo'], providers: ['claude'], ops: ['new', 'resume'] }],
-    projects: { demo: { path: 'C:\\work\\demo', claude: { permission_mode: 'plan' } } },
-    providers: { claude: { command: 'C:\\bin\\claude.exe', env: [] } },
+    projects: { demo: { path: abs('work', 'demo'), claude: { permission_mode: 'plan' } } },
+    providers: { claude: { command: abs('bin', 'claude.exe'), env: [] } },
     ...over,
   });
 }
 
-const FS = fsWin(['C:\\work\\demo', 'C:\\'], ['C:\\bin\\claude.exe', 'C:\\bin\\claude.cmd', 'C:\\bin\\codex.js']);
+const FS = fsWin([abs('work', 'demo'), abs()], [abs('bin', 'claude.exe'), abs('bin', 'claude.cmd'), abs('bin', 'codex.js')]);
 
 function problems(raw: string): string[] {
   try { parseConfig(raw, FS); } catch (err) { if (err instanceof ListenConfigError) return err.problems; throw err; }
@@ -79,20 +79,20 @@ describe('config', () => {
   });
 
   it('runs a .js command with Node', () => {
-    const { config } = parseConfig(rawConfig({ providers: { codex: { command: 'C:\\bin\\codex.js' } } }), FS);
+    const { config } = parseConfig(rawConfig({ providers: { codex: { command: abs('bin', 'codex.js') } } }), FS);
     expect(config.providers.codex?.runner).toBe('node');
   });
 
   it.each([
-    ['bypassPermissions', { projects: { demo: { path: 'C:\\work\\demo', claude: { permission_mode: 'bypassPermissions' } } } }, /full account access/],
-    ['danger-full-access', { projects: { demo: { path: 'C:\\work\\demo', codex: { sandbox: 'danger-full-access' } } } }, /full account access/],
-    ['.cmd command', { providers: { claude: { command: 'C:\\bin\\claude.cmd' } } }, /needs a shell/],
+    ['bypassPermissions', { projects: { demo: { path: abs('work', 'demo'), claude: { permission_mode: 'bypassPermissions' } } } }, /full account access/],
+    ['danger-full-access', { projects: { demo: { path: abs('work', 'demo'), codex: { sandbox: 'danger-full-access' } } } }, /full account access/],
+    ['.cmd command', { providers: { claude: { command: abs('bin', 'claude.cmd') } } }, /needs a shell/],
     ['relative command', { providers: { claude: { command: 'claude.exe' } } }, /absolute path/],
     ['relative project', { projects: { demo: { path: 'work\\demo', claude: {} } } }, /absolute path/],
-    ['drive root project', { projects: { demo: { path: 'C:\\', claude: {} } } }, /root/],
+    ['drive root project', { projects: { demo: { path: abs(), claude: {} } } }, /root/],
     ['remote http webhook', { webhook: { url: 'http://example.com/hook', secret_env: 'HOOK' } }, /https/],
     ['webhook with password', { webhook: { url: 'https://u:p@example.com/', secret_env: 'HOOK' } }, /user name/],
-    ['ZAS_ env name', { providers: { claude: { command: 'C:\\bin\\claude.exe', env: ['ZAS_TOKEN'] } } }, /Zas variable/],
+    ['ZAS_ env name', { providers: { claude: { command: abs('bin', 'claude.exe'), env: ['ZAS_TOKEN'] } } }, /Zas variable/],
     ['unknown top field', { shell: true }, /unknown field "shell"/],
     ['poll too fast', { poll_seconds: 1 }, /poll_seconds/],
   ])('refuses %s', (_name, over, re) => {
@@ -104,7 +104,7 @@ describe('config', () => {
   });
 
   it('warns when a scope reaches a write mode without allow_write', () => {
-    const { warnings } = parseConfig(rawConfig({ projects: { demo: { path: 'C:\\work\\demo', claude: { permission_mode: 'acceptEdits' } } } }), FS);
+    const { warnings } = parseConfig(rawConfig({ projects: { demo: { path: abs('work', 'demo'), claude: { permission_mode: 'acceptEdits' } } } }), FS);
     expect(warnings.join('\n')).toMatch(/allow_write/);
   });
 });

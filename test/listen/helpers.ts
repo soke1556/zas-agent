@@ -1,9 +1,17 @@
 // Fakes for listen mode: a config built in code, an in-memory Zas, and rows
 // whose "sealed" manifest is a plain object the fake opens.
+import { sep } from 'node:path';
 import type { ListenConfig } from '../../src/listen/config.js';
 import type { ListenZas, PagedRow, PageAfter, RosterEntry } from '../../src/listen/inbox.js';
 import type { Job } from '../../src/listen/job.js';
 import type { GrantRow, InboxRow, Opened } from '../../src/listen/trust.js';
+
+/** A full path in the form of the system the tests run on: C:\work\demo on
+ *  Windows, /work/demo elsewhere. With no part, the root. */
+export const WIN = sep === '\\';
+export function abs(...parts: string[]): string {
+  return (WIN ? 'C:\\' : '/') + parts.join(sep);
+}
 
 export const OWNER = 'owner-uid-0001';
 export const SELF = 'listener-agent-01';
@@ -30,12 +38,12 @@ export function baseConfig(over: Partial<ListenConfig> = {}): ListenConfig {
       { agent_uid: OTHER, label: 'other', projects: ['demo'], providers: ['claude', 'codex'], ops: ['new', 'resume'], allow_write: false },
     ],
     projects: {
-      demo: { path: 'C:\\work\\demo', realPath: 'C:\\work\\demo', claude: { permission_mode: 'plan' }, codex: { sandbox: 'read-only' } },
-      rw: { path: 'C:\\work\\rw', realPath: 'C:\\work\\rw', claude: { permission_mode: 'acceptEdits' }, codex: { sandbox: 'workspace-write' } },
+      demo: { path: abs('work', 'demo'), realPath: abs('work', 'demo'), claude: { permission_mode: 'plan' }, codex: { sandbox: 'read-only' } },
+      rw: { path: abs('work', 'rw'), realPath: abs('work', 'rw'), claude: { permission_mode: 'acceptEdits' }, codex: { sandbox: 'workspace-write' } },
     },
     providers: {
-      claude: { command: 'C:\\bin\\claude.exe', runner: 'native', env: [] },
-      codex: { command: 'C:\\bin\\codex.js', runner: 'node', env: [] },
+      claude: { command: abs('bin', 'claude.exe'), runner: 'native', env: [] },
+      codex: { command: abs('bin', 'codex.js'), runner: 'node', env: [] },
     },
     ...over,
   };
