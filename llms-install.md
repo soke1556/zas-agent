@@ -15,8 +15,18 @@ stdio. It needs no API key: the user approves the agent in their browser.
 
 ## 1. Add the server to Cline's MCP settings
 
-Add this entry to `mcpServers` in `cline_mcp_settings.json`. Keep the other
-entries as they are.
+Add this entry to `mcpServers` in Cline's own `cline_mcp_settings.json`. Keep
+the other entries as they are. Edit the file that Cline reads. Do not create a
+new file in another folder:
+
+- Recent Cline versions: `~/.cline/data/settings/cline_mcp_settings.json`
+  (Windows: `%USERPROFILE%\.cline\data\settings\cline_mcp_settings.json`).
+- Older Cline versions in VS Code: `cline_mcp_settings.json` under the
+  extension's global storage folder
+  (`.../globalStorage/saoudrizwan.claude-dev/settings/`).
+
+If you are not sure, the user can open it from Cline: MCP Servers →
+Configure → Configure MCP Servers.
 
 macOS, Linux and WSL:
 
@@ -59,7 +69,9 @@ different profile. Use step 2.
 
 ## 2. Pair the agent with the user's Zas account
 
-Use the `zas_pair` tool:
+After you save the settings, check that the `zas` server shows as connected
+in Cline. Then do the pairing yourself with the `zas_pair` tool. Do not hand
+these steps to the user:
 
 1. Call `zas_pair` with no arguments. It returns a URL.
 2. Give the URL to the user. They open it signed in to Zas, name the agent,
