@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Listen mode (`zas-agent listen`, with `init`, `check`, `status` and
+  `stop`): a machine runs Claude Code or Codex for job notes from listed
+  agents in a personal inbox channel and posts the answers to a results
+  channel. Off by default. Jobs run at most once across restarts and
+  redelivery, conversations can be resumed, and an optional signed webhook
+  reports each end. See `docs/listen.md`.
+
 ## [0.12.1] - 2026-12-07
 
 ### Fixed

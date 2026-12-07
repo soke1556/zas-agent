@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest';
+import { ListenConfigError, parseConfig, type ConfigFs } from '../../src/listen/config.js';
+import { clip, parseJob, zonedTime } from '../../src/listen/job.js';
+import { emptyState } from '../../src/listen/state.js';
+import { assessJob, assessRow, countRate, grantLive, unmodified, type Issuer } from '../../src/listen/trust.js';
+import { baseConfig, ISSUER, job, OTHER, OWNER, row, sealed, SELF, T0 } from './helpers.js';
+
+describe('job wire format', () => {
+  it('parses a well-formed job', () => {
+    const j = job();
+    expect(parseJob(JSON.stringify(j))).toEqual(j);
+  });
+
+  it('refuses an unknown field, so an older listener never drops a limit', () => {
+    expect(parseJob(JSON.stringify({ ...job(), sandbox: 'danger-full-access' }))).toBeNull();
+  });
+
+  it.each([
+    ['bad json', '{'],
+    ['array', '[]'],
+    ['wrong version', JSON.stringify({ ...job(), zas_job: 2 })],
+    ['bad op', JSON.stringify({ ...job(), op: 'delete' })],
+    ['bad provider', JSON.stringify({ ...job(), provider: 'gemini' })],
+    ['job id with dash first', JSON.stringify({ ...job(), job: '-rf----' })],
+    ['project path', JSON.stringify({ ...job(), project: '../etc' })],
+    ['empty prompt', JSON.stringify({ ...job(), prompt: '' })],
+    ['nul in prompt', JSON.stringify({ ...job(), prompt: 'a\0b' })],
+    ['huge prompt', JSON.stringify({ ...job(), prompt: 'x'.repeat(40_000) })],
+    ['date without zone', JSON.stringify({ ...job(), expires_at: '2026-12-07T13:00:00' })],
+    ['date only', JSON.stringify({ ...job(), expires_at: '2026-12-07' })],
+  ])('refuses %s', (_name, text) => {
+    expect(parseJob(text)).toBeNull();
+  });
+
+  it('reads only zoned ISO times', () => {
+    expect(zonedTime('2026-12-07T12:00:00Z')).toBe(T0);
+    expect(zonedTime('2026-12-07T09:00:00-03:00')).toBe(T0);
+    expect(zonedTime('Mon Dec 07 2026')).toBeNull();
+    expect(zonedTime(T0)).toBeNull();
+  });
+
+  it('clips without splitting a surrogate pair', () => {
+    expect(clip('ab😀', 3)).toEqual({ text: 'ab', truncated: true });
+    expect(clip('abc', 3)).toEqual({ text: 'abc', truncated: false });
+  });
+});
+
+const fsWin = (dirs: string[], files: string[]): ConfigFs => ({
+  platform: 'win32',
+  realpath: (p) => (dirs.includes(p) || files.includes(p) ? p : null),
+  kind: (p) => (dirs.includes(p) ? 'dir' : files.includes(p) ? 'file' : null),
+});
+
+function rawConfig(over: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    enabled: true,
+    machine: 'win-box',
+    inbox: 'Jobs',
+    results: 'Job results',
+    issuers: [{ agent_uid: ISSUER, label: 'mac', projects: ['demo'], providers: ['claude'], ops: ['new', 'resume'] }],
+    projects: { demo: { path: 'C:\\work\\demo', claude: { permission_mode: 'plan' } } },
+    providers: { claude: { command: 'C:\\bin\\claude.exe', env: [] } },
+    ...over,
+  });
+}
+
+const FS = fsWin(['C:\\work\\demo', 'C:\\'], ['C:\\bin\\claude.exe', 'C:\\bin\\claude.cmd', 'C:\\bin\\codex.js']);
+
+function problems(raw: string): string[] {
+  try { parseConfig(raw, FS); } catch (err) { if (err instanceof ListenConfigError) return err.problems; throw err; }
+  return [];
+}
+
+describe('config', () => {
+  it('accepts a minimal valid file and fills defaults', () => {
+    const { config } = parseConfig(rawConfig(), FS);
+    expect(config.poll_seconds).toBe(15);
+    expect(config.providers.claude?.runner).toBe('native');
+  });
+
+  it('runs a .js command with Node', () => {
+    const { config } = parseConfig(rawConfig({ providers: { codex: { command: 'C:\\bin\\codex.js' } } }), FS);
+    expect(config.providers.codex?.runner).toBe('node');
+  });
+
+  it.each([
+    ['bypassPermissions', { projects: { demo: { path: 'C:\\work\\demo', claude: { permission_mode: 'bypassPermissions' } } } }, /full account access/],
+    ['danger-full-access', { projects: { demo: { path: 'C:\\work\\demo', codex: { sandbox: 'danger-full-access' } } } }, /full account access/],
+    ['.cmd command', { providers: { claude: { command: 'C:\\bin\\claude.cmd' } } }, /needs a shell/],
+    ['relative command', { providers: { claude: { command: 'claude.exe' } } }, /absolute path/],
+    ['relative project', { projects: { demo: { path: 'work\\demo', claude: {} } } }, /absolute path/],
+    ['drive root project', { projects: { demo: { path: 'C:\\', claude: {} } } }, /root/],
+    ['remote http webhook', { webhook: { url: 'http://example.com/hook', secret_env: 'HOOK' } }, /https/],
+    ['webhook with password', { webhook: { url: 'https://u:p@example.com/', secret_env: 'HOOK' } }, /user name/],
+    ['ZAS_ env name', { providers: { claude: { command: 'C:\\bin\\claude.exe', env: ['ZAS_TOKEN'] } } }, /Zas variable/],
+    ['unknown top field', { shell: true }, /unknown field "shell"/],
+    ['poll too fast', { poll_seconds: 1 }, /poll_seconds/],
+  ])('refuses %s', (_name, over, re) => {
+    expect(problems(rawConfig(over as Record<string, unknown>)).join('\n')).toMatch(re);
+  });
+
+  it('allows plain http only to localhost', () => {
+    expect(problems(rawConfig({ webhook: { url: 'http://127.0.0.1:8080/x', secret_env: 'HOOK' } }))).toEqual([]);
+  });
+
+  it('warns when a scope reaches a write mode without allow_write', () => {
+    const { warnings } = parseConfig(rawConfig({ projects: { demo: { path: 'C:\\work\\demo', claude: { permission_mode: 'acceptEdits' } } } }), FS);
+    expect(warnings.join('\n')).toMatch(/allow_write/);
+  });
+});
+
+describe('trust: plain metadata (checks 3 and 4)', () => {
+  const config = baseConfig();
+  it.each([
+    ['bar', row(undefined, { bar: true }), 'unreadable'],
+    ['drop-off', row(undefined, { foreign: ['dropoff_id'] }), 'foreign_row'],
+    ['wrong sender', row(undefined, { sender: 'someone-else' }), 'wrong_sender'],
+    ['own result note', row(undefined, { agent: SELF }), 'own_note'],
+    ['unlisted agent', row(undefined, { agent: 'stranger-agent' }), 'unlisted_agent'],
+    ['owner device while off', row(undefined, { agent: undefined }), 'owner_device_off'],
+  ])('ignores %s', (_n, r, reason) => {
+    expect(assessRow(r, config, OWNER, SELF)).toEqual({ kind: 'ignore', reason });
+  });
+
+  it('accepts a listed agent and, when allowed, the person', () => {
+    expect(assessRow(row(undefined), config, OWNER, SELF)).toMatchObject({ kind: 'issuer', issuer: { id: ISSUER } });
+    const on = baseConfig({ owner_devices: { allowed: true, projects: ['demo'], providers: ['claude'], ops: ['new'], allow_write: false } });
+    expect(assessRow(row(undefined, { agent: undefined }), on, OWNER, SELF)).toMatchObject({ kind: 'issuer', issuer: { id: 'owner' } });
+  });
+
+  it('sees an edited row (PATCH or overwrite moves updateTime)', () => {
+    expect(unmodified(row(undefined))).toBe(true);
+    expect(unmodified(row(undefined, { updateTime: '2026-12-07T12:00:01.000000Z' }))).toBe(false);
+    expect(unmodified(row(undefined, { createTime: undefined }))).toBe(false);
+  });
+
+  it('reads a grant as live only when active with send', () => {
+    expect(grantLive({ status: 'active', send: true })).toBe(true);
+    expect(grantLive({ status: 'active', send: false })).toBe(false);
+    expect(grantLive({ status: 'revoked', send: true })).toBe(false);
+    expect(grantLive(null)).toBe(false);
+  });
+});
+
+describe('trust: the sealed job (checks 6 to 11)', () => {
+  const config = baseConfig();
+  const issuer: Issuer = { id: ISSUER, label: 'mac', scope: config.issuers[0] };
+  const state = () => emptyState(T0);
+
+  it('accepts a good job with a deadline', () => {
+    const v = assessJob(sealed(job()), issuer, config, state(), T0);
+    expect(v.kind).toBe('accept');
+  });
+
+  it.each([
+    ['wrong title', sealed(job(), T0, { title: 'notes' }), 'bad_job'],
+    ['a file', sealed(job(), T0, { kind: 'file' }), 'bad_job'],
+    ['missing sealed time', sealed(job(), T0, { created_at: undefined }), 'bad_job'],
+    ['loose sealed time', sealed(job(), T0, { created_at: '2026-12-07' }), 'bad_job'],
+    ['bad json', sealed('{nope'), 'bad_job'],
+    ['out of scope project', sealed(job({ project: 'secret' })), 'not_for_issuer'],
+    ['write mode without allow_write', sealed(job({ project: 'rw' })), 'write_not_allowed'],
+    ['expired by expires_at', sealed(job({ expires_at: new Date(T0 - 1000).toISOString() })), 'expired'],
+    ['expired by age', sealed(job(), T0 - 61 * 60_000), 'expired'],
+    ['sealed in the future', sealed(job(), T0 + 10 * 60_000), 'expired'],
+    ['resume of an unknown conversation', sealed(job({ op: 'resume' })), 'unknown_conversation'],
+  ])('refuses %s', (_n, manifest, reason) => {
+    expect(assessJob(manifest, issuer, config, state(), T0)).toMatchObject({ kind: 'refuse', reason });
+  });
+
+  it('stays silent for another machine and for a duplicate job id', () => {
+    expect(assessJob(sealed(job({ machine: 'mac' })), issuer, config, state(), T0)).toMatchObject({ kind: 'silent', reason: 'other_machine' });
+    const s = state();
+    const j = job();
+    s.jobs[j.job] = { phase: 'done', row: 'r', op: 'new', issuer: ISSUER, conversation: 'c', workflow: 'w', provider: 'claude', project: 'demo', at: T0 };
+    expect(assessJob(sealed(j), issuer, config, s, T0)).toMatchObject({ kind: 'silent', reason: 'duplicate' });
+  });
+
+  it("refuses a resume of another issuer's conversation", () => {
+    const s = state();
+    s.conversations.c1 = { provider: 'claude', project: 'demo', issuer: OTHER, session: 'x', created: T0, last: T0 };
+    expect(assessJob(sealed(job({ op: 'resume', conversation: 'c1' })), issuer, config, s, T0))
+      .toMatchObject({ kind: 'refuse', reason: 'not_your_conversation' });
+  });
+
+  it('counts the rate per issuer and notifies once an hour', () => {
+    const s = state();
+    for (let i = 0; i < 3; i += 1) expect(countRate(s, ISSUER, 3, T0).allowed).toBe(true);
+    expect(countRate(s, ISSUER, 3, T0)).toEqual({ allowed: false, notify: true });
+    expect(countRate(s, ISSUER, 3, T0)).toEqual({ allowed: false, notify: false });
+    expect(countRate(s, OTHER, 3, T0).allowed).toBe(true);
+    expect(countRate(s, ISSUER, 3, T0 + 3_600_000).allowed).toBe(true);
+  });
+});

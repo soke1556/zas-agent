@@ -14,6 +14,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { isAgentKind, type AgentKind } from './shared/agent.js';
 import { humanSentence, ZasError } from './errors.js';
 import { defaultEndpoints, loadIdentity, loadPending, PROFILE_RE } from './identity.js';
+import { isListenSub, runListen, type ListenSub } from './listen/cli.js';
 import { openInBrowser } from './open.js';
 import { runPair } from './pair.js';
 import { agentVersion, buildServer } from './server.js';
@@ -28,7 +29,9 @@ import { checkForUpdate, isReleaseInstall, launchStaged, setUpdates, verifiedSta
 const DEFAULT_PROFILE = 'claude-code';
 
 interface Parsed {
-  command: 'serve' | 'pair' | 'telemetry' | 'updates' | 'update' | 'version' | 'help' | 'invalid';
+  command: 'serve' | 'pair' | 'listen' | 'telemetry' | 'updates' | 'update' | 'version' | 'help' | 'invalid';
+  /** `listen` and the word after it. */
+  listen?: ListenSub;
   profile: string;
   /** `telemetry on` and `telemetry off`. Absent means "say what it is now". */
   telemetry?: 'on' | 'off';
@@ -52,6 +55,15 @@ export function parseArgs(argv: string[]): Parsed {
     const inline = arg.startsWith('--') && eq > 0 ? arg.slice(eq + 1) : undefined;
     const take = (): string => (inline !== undefined ? inline : (argv[++i] ?? ''));
     if (name === 'pair') parsed.command = 'pair';
+    else if (name === 'listen') {
+      parsed.command = 'listen';
+      parsed.listen = 'run';
+      const next = argv[i + 1];
+      if (isListenSub(next) && next !== 'run') { parsed.listen = next; i++; }
+      else if (next !== undefined && !next.startsWith('--')) {
+        return { ...parsed, command: 'invalid', message: `Unknown listen command "${next}". Use init, check, status or stop.` };
+      }
+    }
     else if (name === 'update') parsed.command = 'update';
     else if (name === 'updates') {
       parsed.command = 'updates';
@@ -101,6 +113,8 @@ const USAGE = [
   '  zas-agent [--profile <name>]                serve the MCP tools over stdio',
   '  zas-agent pair [--profile <name>]           pair this agent with a Zas account',
   '                 [--kind claude_code|codex|other] [--host <name>] [--no-open]',
+  '  zas-agent listen [--profile <name>]         run jobs sent to this machine (off until listen.json enables it)',
+  '  zas-agent listen init|check|status|stop     set up, check, inspect or stop listen mode',
   '  zas-agent telemetry [on|off]                say what this machine reports, or change it',
   '  zas-agent updates [on|off]                  show or change automatic updates',
   '  zas-agent update                            stage the latest release for the next launch',
@@ -181,6 +195,10 @@ export async function main(argv: string[], log: (line: string) => void = (l) => 
   } catch (error) {
     log(humanSentence(error instanceof ZasError ? error : new ZasError('internal', 0)));
     return 1;
+  }
+
+  if (args.command === 'listen') {
+    return runListen(args.listen ?? 'run', args.profile, { log });
   }
 
   if (args.command === 'pair') {

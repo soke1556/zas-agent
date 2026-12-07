@@ -1,0 +1,259 @@
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { parseArgs } from '../../src/cli.js';
+import { broadWriters, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
+import { findCommand, machineName, nextDelay, shimTarget } from '../../src/listen/cli.js';
+import { FolderLock, LockHeldError, STALE_MS } from '../../src/listen/lock.js';
+import { buildLaunch, LaunchError, runProcess, type LaunchInput } from '../../src/listen/runner.js';
+import { emptyState, loadState, saveState, StateError, type WriteFs } from '../../src/listen/state.js';
+import { sendWebhook, signWebhook } from '../../src/listen/webhook.js';
+import { ZasError } from '../../src/errors.js';
+import { baseConfig } from './helpers.js';
+
+const dirs: string[] = [];
+function tmp(): string {
+  const d = mkdtempSync(join(tmpdir(), 'zas-listen-'));
+  dirs.push(d);
+  return d;
+}
+afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
+
+const SESSION = '00000000-0000-4000-8000-000000000001';
+
+function input(over: Partial<LaunchInput> = {}): LaunchInput {
+  const config = baseConfig();
+  return {
+    provider: 'claude',
+    op: 'new',
+    providerConfig: config.providers.claude!,
+    project: config.projects.demo,
+    cwd: config.projects.demo.realPath,
+    session: SESSION,
+    claudeFiles: { mcp: 'C:\\p\\mcp.json', settings: 'C:\\p\\s.json' },
+    jobId: 'job-000001',
+    sourceEnv: { PATH: 'x', Path: 'y', HOOK: 'secret', zas_token: 't', CODEX_HOME: 'c' },
+    secretEnv: 'HOOK',
+    nodePath: 'C:\\node.exe',
+    ...over,
+  };
+}
+
+describe('launch arguments', () => {
+  it('builds the Claude command with no user setup', () => {
+    const spec = buildLaunch(input());
+    expect(spec.file).toBe('C:\\bin\\claude.exe');
+    expect(spec.args).toEqual([
+      '-p', '--output-format', 'json', '--permission-mode', 'plan', '--setting-sources', '',
+      '--strict-mcp-config', '--mcp-config', 'C:\\p\\mcp.json', '--settings', 'C:\\p\\s.json',
+      '--session-id', SESSION,
+    ]);
+    expect(Object.keys(spec.env).sort()).toEqual(['CODEX_HOME', 'PATH', 'Path', 'ZAS_LISTEN_JOB']);
+  });
+
+  it('refuses a session or thread id that is not a uuid', () => {
+    expect(() => buildLaunch(input({ session: '--dangerously-skip-permissions' }))).toThrow(LaunchError);
+    expect(() => buildLaunch(input({ provider: 'codex', op: 'resume', providerConfig: baseConfig().providers.codex!, session: '-x' }))).toThrow(LaunchError);
+  });
+
+  it('refuses a mode it does not know, whatever the config object says', () => {
+    const project = { ...baseConfig().projects.demo, claude: { permission_mode: 'bypassPermissions' as never } };
+    expect(() => buildLaunch(input({ project }))).toThrow(LaunchError);
+  });
+});
+
+describe('running a process', () => {
+  const node = process.execPath;
+
+  it('gives the prompt on stdin only, byte for byte', async () => {
+    const dir = tmp();
+    const script = join(dir, 'echo.js');
+    writeFileSync(script, "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>process.stdout.write(JSON.stringify({argv:process.argv.slice(2),s})));");
+    const prompt = 'a "b" & c | d % e ^ f < g > h\nline 2\n`$(whoami)`';
+    const out = await runProcess({ file: node, args: [script, 'x'], cwd: dir, env: { PATH: process.env.PATH ?? '' } }, prompt, { timeoutMs: 10_000 });
+    expect(out.code).toBe(0);
+    expect(JSON.parse(out.stdout)).toEqual({ argv: ['x'], s: prompt });
+  });
+
+  it('kills a process that runs past the timeout', async () => {
+    const dir = tmp();
+    const script = join(dir, 'hang.js');
+    writeFileSync(script, 'setInterval(()=>{},1000);');
+    const started = Date.now();
+    const out = await runProcess({ file: node, args: [script], cwd: dir, env: {} }, '', { timeoutMs: 300 });
+    expect(out.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(8000);
+  });
+
+  it('stops when the abort signal fires', async () => {
+    const dir = tmp();
+    const script = join(dir, 'hang.js');
+    writeFileSync(script, 'setInterval(()=>{},1000);');
+    const abort = new AbortController();
+    const run = runProcess({ file: node, args: [script], cwd: dir, env: {} }, '', { timeoutMs: 60_000, signal: abort.signal, onStart: () => setTimeout(() => abort.abort(), 100) });
+    const out = await run;
+    expect(out.killed).toBe(true);
+  });
+
+  it('reports a missing program as a spawn error', async () => {
+    const out = await runProcess({ file: join(tmp(), 'nope.exe'), args: [], cwd: tmp(), env: {} }, '', { timeoutMs: 1000 });
+    expect(out.spawnError).toBeTruthy();
+  });
+
+  it('stops reading at the output cap', async () => {
+    const dir = tmp();
+    const script = join(dir, 'flood.js');
+    writeFileSync(script, "const b='x'.repeat(65536);function w(){while(process.stdout.write(b));process.stdout.once('drain',w)}w();");
+    const out = await runProcess({ file: node, args: [script], cwd: dir, env: {} }, '', { timeoutMs: 10_000, maxStdout: 100_000 });
+    expect(out.overflow).toBe(true);
+  });
+});
+
+describe('state file', () => {
+  it('stops on a corrupt file instead of starting over', () => {
+    const dir = tmp();
+    const path = join(dir, 's.json');
+    writeFileSync(path, '{"v":1,');
+    expect(() => loadState(path)).toThrow(StateError);
+    writeFileSync(path, '{"v":9}');
+    expect(() => loadState(path)).toThrow(StateError);
+    expect(loadState(join(dir, 'missing.json'))).toBeNull();
+  });
+
+  it('saves and reads back, and waits out a briefly locked file', () => {
+    const dir = tmp();
+    const path = join(dir, 's.json');
+    const state = emptyState(1000);
+    saveState(path, state);
+    expect(loadState(path)).toEqual(state);
+    let fails = 2;
+    const fs: WriteFs = {
+      write: (p, d) => writeFileSync(p, d),
+      rename: (from, to) => {
+        if (fails-- > 0) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+        writeFileSync(to, readFileSync(from)); rmSync(from);
+      },
+      syncDir: () => {},
+      sleep: () => {},
+    };
+    state.cursor = 5;
+    saveState(path, state, fs);
+    expect(loadState(path)?.cursor).toBe(5);
+  });
+});
+
+describe('lock', () => {
+  it('lets one holder in and refuses the second', () => {
+    const dir = join(tmp(), 'l.lock');
+    const a = new FolderLock(dir);
+    a.acquire();
+    expect(() => new FolderLock(dir).acquire()).toThrow(LockHeldError);
+    expect(a.beat()).toBe(true);
+    a.release();
+    new FolderLock(dir).acquire();
+  });
+
+  it('takes over a stale lock, and the old holder learns it lost', () => {
+    const dir = join(tmp(), 'l.lock');
+    let now = 1_000_000;
+    const a = new FolderLock(dir, () => now);
+    a.acquire();
+    now += STALE_MS + 1;
+    const b = new FolderLock(dir, () => now);
+    b.acquire();
+    expect(a.beat()).toBe(false);
+    expect(b.beat()).toBe(true);
+  });
+
+  it('takes over an empty lock folder left by a crash once it is old', () => {
+    const dir = join(tmp(), 'l.lock');
+    mkdirSync(dir);
+    expect(() => new FolderLock(dir).acquire()).toThrow(LockHeldError);
+    const old = new Date(Date.now() - 2 * STALE_MS);
+    utimesSync(dir, old, old);
+    new FolderLock(dir).acquire();
+  });
+});
+
+describe('who may change trusted files', () => {
+  it('finds broad write access in a DACL', () => {
+    expect(broadWriters('D:PAI(A;OICI;FA;;;S-1-12-1-1)')).toEqual([]);
+    expect(broadWriters('D:AI(A;ID;FA;;;BA)(A;ID;0x1301bf;;;AU)(A;ID;0x1200a9;;;BU)')).toEqual(['AU']);
+    expect(broadWriters('D:(A;OICIIO;FA;;;WD)')).toEqual([]); // inherit only
+    expect(broadWriters('D:(D;;FA;;;WD)')).toEqual([]); // deny
+    expect(broadWriters('D:(A;;FR;;;WD)')).toEqual([]);
+    expect(broadWriters('D:(A;;ZZ;;;BU)')).toEqual(['BU']); // unknown right counts as write
+  });
+
+  it('checks mode bits and owner on POSIX', () => {
+    const deps = (mode: number, uid = 501): AclDeps => ({
+      platform: 'darwin', sddl: () => '', stat: () => ({ mode, uid }), uid: () => 501,
+    });
+    expect(writableByOthers('/x', deps(0o100600))).toBeNull();
+    expect(writableByOthers('/x', deps(0o100664))).toMatch(/group or other/);
+    expect(writableByOthers('/x', deps(0o100600, 502))).toMatch(/another account/);
+  });
+});
+
+describe('webhook', () => {
+  it('signs the timestamp and body, with a delivery id, and does not follow redirects', async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    const result = await sendWebhook(
+      { url: 'https://hooks.example/x', secret_env: 'HOOK' },
+      { job: 'job-1', status: 'done' },
+      { env: { HOOK: 'k' }, now: () => 1_700_000_000_000, fetch: async (url, init) => { seen.push({ url, init }); return new Response(null, { status: 204 }); } },
+    );
+    expect(result).toBe('sent');
+    const { init } = seen[0];
+    const headers = init.headers as Record<string, string>;
+    const body = String(init.body);
+    expect(JSON.parse(body)).toMatchObject({ job: 'job-1', status: 'done', delivery: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(headers['X-Zas-Signature']).toBe(signWebhook('k', '1700000000', body));
+    expect(headers['X-Zas-Signature']).toBe(`sha256=${createHmac('sha256', 'k').update(`1700000000.${body}`).digest('hex')}`);
+    expect(init.redirect).toBe('manual');
+  });
+
+  it('makes no call without a secret and does not retry a redirect', async () => {
+    let calls = 0;
+    const fetch = async () => { calls += 1; return new Response(null, { status: 302 }); };
+    expect(await sendWebhook({ url: 'https://h/x', secret_env: 'HOOK' }, {}, { env: {}, fetch })).toBe('no_secret');
+    expect(calls).toBe(0);
+    expect(await sendWebhook({ url: 'https://h/x', secret_env: 'HOOK' }, {}, { env: { HOOK: 'k' }, fetch, sleep: async () => {} })).toBe('failed_302');
+    expect(calls).toBe(1);
+  });
+});
+
+describe('listen command line', () => {
+  it('parses listen and its subcommands', () => {
+    expect(parseArgs(['listen'])).toMatchObject({ command: 'listen', listen: 'run' });
+    expect(parseArgs(['listen', 'check', '--profile', 'codex'])).toMatchObject({ command: 'listen', listen: 'check', profile: 'codex' });
+    expect(parseArgs(['listen', 'nuke'])).toMatchObject({ command: 'invalid' });
+  });
+
+  it('backs off on failure and waits at least a minute on a rate limit', () => {
+    const mid = () => 0.5;
+    expect(nextDelay(0, 15, undefined, mid)).toBe(15_000);
+    expect(nextDelay(2, 15, new Error('x'), mid)).toBe(60_000);
+    expect(nextDelay(10, 15, new Error('x'), mid)).toBe(300_000);
+    expect(nextDelay(1, 15, new ZasError('rate_limited', 429), mid)).toBe(60_000);
+  });
+
+  it('finds the real program behind an npm shim and never returns a .cmd', () => {
+    const shim = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n';
+    expect(shimTarget('C:\\npm\\codex.cmd', shim)).toBe(join('C:\\npm', 'node_modules\\@openai\\codex\\bin\\codex.js'));
+    const files = new Map([
+      [join('C:\\npm', 'codex.cmd'), shim],
+      [join('C:\\npm', 'node_modules\\@openai\\codex\\bin\\codex.js'), ''],
+    ]);
+    const fs = { exists: (p: string) => files.has(p), read: (p: string) => files.get(p) ?? '' };
+    expect(findCommand('codex', { PATH: 'C:\\npm' }, 'win32', fs)).toBe(join('C:\\npm', 'node_modules\\@openai\\codex\\bin\\codex.js'));
+    expect(findCommand('claude', { PATH: 'C:\\npm' }, 'win32', fs)).toBeNull();
+  });
+
+  it('makes a machine name from the host name', () => {
+    expect(machineName('DESKTOP-ABC 1')).toBe('DESKTOP-ABC-1');
+    expect(machineName('---')).toBe('machine');
+  });
+});

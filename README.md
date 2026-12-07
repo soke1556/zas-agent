@@ -483,6 +483,19 @@ project, and `ZAS_ALLOW_INSECURE_DEV=1`. Production profiles cannot use these
 emulators. Credential-bearing requests refuse redirects. Use a separate
 profile for development; repair unsafe saved bases before loading an old one.
 
+## Listen mode
+
+`zas-agent listen` lets this machine run Claude Code or Codex for a job note
+that another of your agents sends to a Zas channel, and post the answer to a
+second channel. It is off until you enable it in `listen.json`. Only agents
+you list can start a job, each only in the projects and modes you allow.
+Full-access modes are refused. See [docs/listen.md](https://github.com/soke1556/zas-agent/blob/main/docs/listen.md).
+
+```
+zas-agent listen init|check|status|stop [--profile <name>]
+zas-agent listen [--profile <name>]
+```
+
 ## Development
 
 ```
