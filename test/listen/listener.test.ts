@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ListenConfig } from '../../src/listen/config.js';
+import { GuardError, type GuardReport } from '../../src/listen/guard.js';
 import { Listener, type ListenerDeps } from '../../src/listen/listener.js';
 import type { LaunchSpec, RunOptions, RunOutcome } from '../../src/listen/runner.js';
 import { emptyState, type ListenState } from '../../src/listen/state.js';
@@ -16,6 +17,10 @@ class Harness {
   hash = 'h1';
   realpaths = new Map<string, string>();
   uuids = 0;
+  snapshots: string[] = [];
+  restores: string[] = [];
+  guardReport: GuardReport = { changed: [], failed: [] };
+  guardFails = false;
   listener: Listener;
   state: ListenState;
 
@@ -45,6 +50,14 @@ class Harness {
         options.onStart?.(1234);
         options.signal?.addEventListener('abort', () => call.finish({ code: null, killed: true }));
       }),
+      guard: {
+        snapshot: (root) => {
+          if (this.guardFails) throw new GuardError('guarded path is not a plain file: .vscode');
+          this.snapshots.push(root);
+          return new Map();
+        },
+        restore: (root) => { this.restores.push(root); return this.guardReport; },
+      },
       claudeFiles: { mcp: 'C:\\p\\mcp.json', settings: 'C:\\p\\settings.json' },
       nodePath: 'C:\\node\\node.exe',
       env: { PATH: 'C:\\bin', HOOK_SECRET: 's3cret', ZAS_TOKEN: 'x' },
@@ -125,13 +138,86 @@ describe('listener', () => {
     h.send(job({ provider: 'codex', conversation: 'cx' }));
     await h.listener.tick();
     expect(h.calls[0].spec.file).toBe('C:\\node\\node.exe');
-    expect(h.calls[0].spec.args).toEqual(['C:\\bin\\codex.js', 'exec', '--json', '--ignore-user-config', '--ignore-rules', '-s', 'read-only', '-']);
+    expect(h.calls[0].spec.args).toEqual(['C:\\bin\\codex.js', 'exec', '-s', 'read-only', '--json', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-']);
     h.calls[0].options.onLine?.(JSON.stringify({ type: 'thread.started', thread_id: thread }));
     h.calls[0].finish(codexDone(thread, 'ok'));
     await h.settle();
     h.send(job({ provider: 'codex', op: 'resume', conversation: 'cx' }));
     await h.listener.tick();
-    expect(h.calls[1].spec.args.slice(1, 4)).toEqual(['exec', 'resume', thread]);
+    // The sandbox flag belongs to `exec` and must come before `resume`.
+    expect(h.calls[1].spec.args.slice(1, 6)).toEqual(['exec', '-s', 'read-only', 'resume', thread]);
+  });
+
+  it('puts back guarded files a write job changed and fails the job', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    h.guardReport = { changed: ['.git/hooks/pre-commit'], failed: [] };
+    const j = job({ project: 'rw', provider: 'codex' });
+    h.send(j);
+    await h.listener.tick();
+    expect(h.snapshots).toEqual(['C:\\work\\rw']);
+    h.calls[0].finish(codexDone('019a0000-0000-7000-8000-000000000009', 'did it'));
+    await h.settle();
+    await h.listener.flush();
+    expect(h.restores).toEqual(['C:\\work\\rw']);
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guarded_files_changed', guarded: ['.git/hooks/pre-commit'] });
+    expect(JSON.stringify(h.zas.results())).not.toContain('did it');
+  });
+
+  it('runs a write job with no guarded change as done', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    const j = job({ project: 'rw' });
+    h.send(j);
+    await h.listener.tick();
+    h.calls[0].finish(claudeDone('edited'));
+    await h.settle();
+    await h.listener.flush();
+    expect(h.restores).toEqual(['C:\\work\\rw']);
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'done', result: 'edited' });
+  });
+
+  it('refuses a write job when the snapshot fails, and never launches it', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    h.guardFails = true;
+    const j = job({ project: 'rw' });
+    h.send(j);
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guard_failed' });
+  });
+
+  it('runs a write job alone in its project', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    h.send(job({ project: 'rw', conversation: 'w1' }));
+    h.send(job({ project: 'rw', conversation: 'w2', provider: 'codex' }));
+    h.send(job({ project: 'demo', conversation: 'r1' }));
+    await h.listener.tick();
+    // The second write job waits; a job in another project does not.
+    expect(h.calls.map((c) => c.spec.cwd)).toEqual(['C:\\work\\rw', 'C:\\work\\demo']);
+    h.calls[0].finish(claudeDone('one'));
+    h.calls[1].finish(claudeDone('two'));
+    await h.settle();
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(3);
+    expect(h.calls[2].spec.cwd).toBe('C:\\work\\rw');
+  });
+
+  it('takes no snapshot for a read-only job', async () => {
+    const h = new Harness();
+    h.send(job());
+    await h.listener.tick();
+    h.calls[0].finish(claudeDone('ok'));
+    await h.settle();
+    expect(h.snapshots).toEqual([]);
+    expect(h.restores).toEqual([]);
   });
 
   it('ignores a forged thread id', async () => {

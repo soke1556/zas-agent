@@ -1,0 +1,117 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { GuardError, restore, snapshot } from '../../src/listen/guard.js';
+import { rosterReport } from '../../src/listen/cli.js';
+import { otherChannels } from '../../src/listen/inbox.js';
+import { systemTool } from '../../src/listen/runner.js';
+import { baseConfig, ISSUER, OTHER, SELF } from './helpers.js';
+
+let root = '';
+afterEach(() => { if (root) rmSync(root, { recursive: true, force: true }); });
+
+function project(): string {
+  root = mkdtempSync(join(tmpdir(), 'zas-guard-'));
+  mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+  mkdirSync(join(root, 'src', 'deep'), { recursive: true });
+  writeFileSync(join(root, '.git', 'config'), '[core]\n');
+  writeFileSync(join(root, '.git', 'hooks', 'pre-commit.sample'), 'sample');
+  writeFileSync(join(root, 'AGENTS.md'), 'rules');
+  writeFileSync(join(root, 'src', 'deep', 'AGENTS.md'), 'sub rules');
+  writeFileSync(join(root, 'src', 'app.ts'), 'code');
+  return root;
+}
+
+describe('guard', () => {
+  it('snapshots the guarded files only', () => {
+    const snap = snapshot(project());
+    expect([...snap.keys()].sort()).toEqual(['.git/config', '.git/hooks/pre-commit.sample', 'AGENTS.md', 'src/deep/AGENTS.md']);
+  });
+
+  it('reports nothing when nothing guarded changed', () => {
+    const r = project();
+    const snap = snapshot(r);
+    writeFileSync(join(r, 'src', 'app.ts'), 'new code');
+    expect(restore(r, snap)).toEqual({ changed: [], failed: [] });
+    expect(readFileSync(join(r, 'src', 'app.ts'), 'utf8')).toBe('new code');
+  });
+
+  it('puts back changed, removed and new guarded files', () => {
+    const r = project();
+    const snap = snapshot(r);
+    writeFileSync(join(r, '.git', 'config'), '[core]\nhooksPath = evil\n');
+    rmSync(join(r, 'AGENTS.md'));
+    writeFileSync(join(r, '.git', 'hooks', 'pre-commit'), 'evil');
+    mkdirSync(join(r, '.vscode'));
+    writeFileSync(join(r, '.vscode', 'tasks.json'), '{}');
+    writeFileSync(join(r, 'src', 'CLAUDE.md'), 'new rules');
+    const report = restore(r, snap);
+    expect(report.failed).toEqual([]);
+    expect(report.changed).toEqual(['.git/config', '.git/hooks/pre-commit', '.vscode/tasks.json', 'AGENTS.md', 'src/CLAUDE.md']);
+    expect(readFileSync(join(r, '.git', 'config'), 'utf8')).toBe('[core]\n');
+    expect(readFileSync(join(r, 'AGENTS.md'), 'utf8')).toBe('rules');
+    expect(existsSync(join(r, '.git', 'hooks', 'pre-commit'))).toBe(false);
+    expect(existsSync(join(r, '.vscode', 'tasks.json'))).toBe(false);
+    expect(existsSync(join(r, 'src', 'CLAUDE.md'))).toBe(false);
+  });
+
+  it('puts back a guarded file the job turned into a folder', () => {
+    const r = project();
+    const snap = snapshot(r);
+    rmSync(join(r, 'AGENTS.md'));
+    mkdirSync(join(r, 'AGENTS.md'));
+    writeFileSync(join(r, 'AGENTS.md', 'x'), 'x');
+    const report = restore(r, snap);
+    expect(report.failed).toEqual([]);
+    expect(readFileSync(join(r, 'AGENTS.md'), 'utf8')).toBe('rules');
+  });
+
+  it('refuses a guarded file that is too large', () => {
+    const r = project();
+    writeFileSync(join(r, 'CLAUDE.md'), Buffer.alloc(1024 * 1024 + 1));
+    expect(() => snapshot(r)).toThrow(GuardError);
+  });
+
+  it('names Windows tools by full path', () => {
+    expect(systemTool('taskkill.exe', {})).toMatch(/System32[\\/]taskkill\.exe$/);
+    expect(systemTool('taskkill.exe', { SystemRoot: 'C:\\Windows' })).toMatch(/^C:[\\/]Windows[\\/]System32[\\/]taskkill\.exe$/);
+    expect(systemTool('icacls.exe', { SystemRoot: 'relative' })).toMatch(/System32[\\/]icacls\.exe$/);
+  });
+});
+
+describe('listener agent scope', () => {
+  const g = (channel_id: string) => ({
+    channel_id, send: true, read: true, wrapped_key: '', key_version: 1, name_enc: '', mode: 'edit' as const, direct_mode: false,
+  });
+  it('counts channels other than the inbox and the results', () => {
+    expect(otherChannels([g('in'), g('out')], g('in'), g('out'))).toBe(0);
+    expect(otherChannels([g('in'), g('out'), g('work'), g('work'), g('home')], g('in'), g('out'))).toBe(2);
+  });
+});
+
+describe('listen check roster', () => {
+  const entry = (uid: string, kind: string, send = true) => ({ uid, name: uid, kind, status: 'active', send, read: true });
+
+  it('warns about other writers, coding agents and hosted issuers', () => {
+    const lines = rosterReport('inbox', [
+      entry(SELF, 'other'), entry(ISSUER, 'codex'), entry(OTHER, 'other'), entry('stranger', 'claude_code'),
+    ], SELF, baseConfig());
+    const text = lines.join('\n');
+    expect(text).toContain('listener (you)');
+    expect(text).toMatch(/issuer mac is a coding agent.*R3/);
+    expect(text).toMatch(/issuer other may be a hosted connector.*R1a/);
+    expect(text).toMatch(/stranger may send to the inbox but is not an issuer.*R1/);
+  });
+
+  it('does not warn about a writer that cannot send', () => {
+    const lines = rosterReport('inbox', [entry('reader', 'other', false)], SELF, baseConfig());
+    expect(lines.join('\n')).not.toContain('Warning');
+  });
+
+  it('warns when an issuer cannot read the results', () => {
+    const lines = rosterReport('results', [entry(SELF, 'other'), entry(ISSUER, 'codex', false)], SELF, baseConfig());
+    expect(lines.join('\n')).toMatch(/issuer other is not in the results channel/);
+    expect(lines.join('\n')).not.toMatch(/issuer mac is not in/);
+  });
+});

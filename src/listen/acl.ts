@@ -9,6 +9,7 @@ import { readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { systemTool } from './runner.js';
 
 /** SIDs that stand for "other people on this machine". */
 const BROAD_SIDS = new Set([
@@ -74,7 +75,7 @@ export interface AclDeps {
 function icaclsSddl(path: string): string {
   const out = join(tmpdir(), `zas-acl-${randomUUID()}.txt`);
   try {
-    execFileSync('icacls', [path, '/save', out, '/q'], { stdio: 'ignore', windowsHide: true });
+    execFileSync(systemTool('icacls.exe'), [path, '/save', out, '/q'], { stdio: 'ignore', windowsHide: true });
     // icacls writes UTF-16LE: the path on one line, the SDDL on the next.
     const text = readFileSync(out).toString('utf16le').replace(/^﻿/, '');
     const line = text.split(/\r?\n/).find((l) => l.startsWith('D:'));

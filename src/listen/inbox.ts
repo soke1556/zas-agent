@@ -24,6 +24,14 @@ export interface PagedRow extends InboxRow {
   name: string;
 }
 
+/** Channels the listener's agent can reach besides its two. A job runs as the
+ *  same OS user and can read the agent's keys (DPAPI, the Keychain and the
+ *  Secret Service all answer that user), so these keys must open nothing else. */
+export function otherChannels(grants: RemoteGrant[], inbox: RemoteGrant, results: RemoteGrant): number {
+  const own = new Set([inbox.channel_id, results.channel_id]);
+  return new Set(grants.map((g) => g.channel_id).filter((id) => !own.has(id))).size;
+}
+
 export interface RosterEntry {
   uid: string;
   name: string;
@@ -134,6 +142,10 @@ export class ServerZas implements ListenZas {
     this.results = results;
     this.inboxKey = channelKeyOf(this.identity, inbox);
     if (inbox.channel_id === results.channel_id) problems.push('inbox and results must be two different channels');
+    const extra = otherChannels(grants, inbox, results);
+    if (extra > 0) {
+      problems.push(`this agent can reach ${extra} other channel(s). A job can read this agent's keys, so pair a profile used only for listen mode, or remove the other channels from this agent`);
+    }
     if (!inbox.read) problems.push('this agent may not read the inbox channel');
     if (!results.send || results.mode === 'view') problems.push('this agent may not send to the results channel');
     for (const [label, grant] of [['inbox', inbox], ['results', results]] as const) {

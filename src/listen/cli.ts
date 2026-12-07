@@ -20,7 +20,8 @@ import {
   configHash, configPath, ListenConfigError, parseConfig, STATE_FILE, templateConfig,
   type ConfigFs, type ListenConfig,
 } from './config.js';
-import { ServerZas } from './inbox.js';
+import { realGuard } from './guard.js';
+import { ServerZas, type RosterEntry } from './inbox.js';
 import { NAME_RE, PROVIDERS, type Provider } from './job.js';
 import { Listener, type LogFields } from './listener.js';
 import { FolderLock, HEARTBEAT_MS, LockHeldError, readLock } from './lock.js';
@@ -185,6 +186,42 @@ export function makeLogger(path: string, echo: (line: string) => void): (event: 
   };
 }
 
+/** What `listen check` says about the agents in a channel (spec section 5). */
+export function rosterReport(
+  which: 'inbox' | 'results', roster: RosterEntry[], selfUid: string, config: ListenConfig,
+): string[] {
+  const listed = new Map(config.issuers.map((i) => [i.agent_uid, i.label]));
+  const lines: string[] = [];
+  for (const entry of roster) {
+    const who = `${entry.name || entry.uid} (${entry.uid}) [${entry.kind || 'unknown'}] ${entry.status}${entry.send ? ', may send' : ''}`;
+    if (entry.uid === selfUid) { lines.push(`${which}: ${who}: listener (you)`); continue; }
+    const label = listed.get(entry.uid);
+    if (which === 'results') {
+      lines.push(`${which}: ${who}${label ? `: issuer ${label}, reads results` : ''}`);
+      continue;
+    }
+    if (label === undefined) {
+      lines.push(`${which}: ${who}: other writer, its notes are ignored`);
+      if (entry.send && entry.status === 'active') {
+        lines.push(`Warning: ${entry.name || entry.uid} may send to the inbox but is not an issuer. Remove it from the inbox (R1).`);
+      }
+      continue;
+    }
+    lines.push(`${which}: ${who}: trusted issuer ${label}`);
+    if (entry.kind === 'claude_code' || entry.kind === 'codex') {
+      lines.push(`Warning: issuer ${label} is a coding agent. A job it sends can come from content it read (R3).`);
+    } else if (entry.kind !== '') {
+      lines.push(`Note: issuer ${label} may be a hosted connector. Then the Zas service holds its keys and can send jobs as it (R1a).`);
+    }
+  }
+  for (const [uid, label] of listed) {
+    if (which === 'results' && !roster.some((e) => e.uid === uid && e.read && e.status === 'active')) {
+      lines.push(`Warning: issuer ${label} is not in the results channel with read access, so it cannot read the answers.`);
+    }
+  }
+  return lines;
+}
+
 export interface ListenCliDeps {
   log: (line: string) => void;
   configFs?: ConfigFs;
@@ -250,6 +287,12 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
   }
   const { config, warnings } = parsed;
   for (const w of warnings) log(`Warning: ${w}`);
+  const codexIssuers = config.issuers.filter((i) => i.providers.includes('codex')).map((i) => i.label);
+  if (config.owner_devices.allowed && config.owner_devices.providers.includes('codex')) codexIssuers.push('owner devices');
+  if (config.providers.codex && codexIssuers.length > 0) {
+    log(`Warning: Codex jobs (from ${codexIssuers.join(', ')}) can read any file your account can read, even in read-only.`);
+    log('That includes this profile folder, other Zas profiles and your keys. A job can send what it reads back in its result.');
+  }
   const files = trustedPaths(paths, config);
   const report = checkPaths(files.trusted, files.shared, acl);
   for (const w of report.warn) log(`Warning: ${w}. A job could read or change what others put there.`);
@@ -267,12 +310,12 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
       const problems = await zas.checkChannels();
       if (problems.length) { for (const p of problems) log(`Channel problem: ${p}`); return 1; }
       log('Both channels pass the checks.');
-      const roster = await zas.roster('inbox');
-      const listed = new Set(config.issuers.map((i) => i.agent_uid));
-      for (const entry of roster) {
-        if (entry.uid === identity.agent_uid) continue;
-        const mark = listed.has(entry.uid) ? 'listed issuer' : 'NOT an issuer (its notes are ignored)';
-        log(`Inbox agent: ${entry.name || entry.uid} [${entry.kind}] ${entry.status}${entry.send ? ', may send' : ''}: ${mark}`);
+      for (const line of rosterReport('inbox', await zas.roster('inbox'), identity.agent_uid, config)) log(line);
+      for (const line of rosterReport('results', await zas.roster('results'), identity.agent_uid, config)) log(line);
+      for (const [name, p] of Object.entries(config.projects)) {
+        const modes = [p.claude && `Claude ${p.claude.permission_mode}`, p.codex && `Codex ${p.codex.sandbox}`].filter(Boolean).join(', ');
+        const writes = p.claude?.permission_mode === 'acceptEdits' || p.codex?.sandbox === 'workspace-write';
+        log(`Project ${name}: ${p.realPath} (${modes})${writes ? ': CAN CHANGE FILES' : ''}`);
       }
     } catch (err) {
       log(`Cannot check the channels: ${(err as Error).message}`);
@@ -319,6 +362,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     log: logger,
     realpath: fs.realpath,
     run: runProcess,
+    guard: realGuard,
     claudeFiles: { mcp: paths.claudeMcp, settings: paths.claudeSettings },
     nodePath: process.execPath,
     env,
