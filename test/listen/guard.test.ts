@@ -192,6 +192,36 @@ describe('guard', () => {
     expect(existsSync(join(a, 'objects', 'deep', 'config'))).toBe(false);
   });
 
+  it('removes a link at a submodule objects folder and never walks it', () => {
+    const r = project();
+    const a = join(r, '.git', 'modules', 'a');
+    mkdirSync(join(a, 'objects'), { recursive: true });
+    writeFileSync(join(a, 'HEAD'), 'ref: refs/heads/main\n');
+    const snap = snapshot(r);
+    const outside = mkdtempSync(join(tmpdir(), 'zas-guard-out-'));
+    try {
+      mkdirSync(join(outside, 'x'));
+      writeFileSync(join(outside, 'x', 'HEAD'), 'x');
+      writeFileSync(join(outside, 'x', 'config'), 'keep');
+      rmSync(join(a, 'objects'), { recursive: true });
+      symlinkSync(outside, join(a, 'objects'), 'junction');
+      const report = restore(r, snap);
+      expect(report.changed).toContain('.git/modules/a/objects');
+      expect(readFileSync(join(outside, 'x', 'config'), 'utf8')).toBe('keep');
+      expect(existsSync(join(a, 'objects'))).toBe(false);
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  });
+
+  it('guards instruction files and nested .git whatever their case', () => {
+    const r = project();
+    const snap = snapshot(r);
+    writeFileSync(join(r, 'src', 'claude.md'), 'rules');
+    mkdirSync(join(r, 'src', 'Lib', '.GIT', 'hooks'), { recursive: true });
+    writeFileSync(join(r, 'src', 'Lib', '.GIT', 'hooks', 'post-checkout'), 'evil');
+    const report = restore(r, snap);
+    expect(report.changed).toEqual(expect.arrayContaining(['src/claude.md', 'src/Lib/.GIT/hooks/post-checkout']));
+  });
+
   it('a flooded guarded folder does not hide a change elsewhere', () => {
     const r = project();
     const snap = snapshot(r);
