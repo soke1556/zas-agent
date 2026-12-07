@@ -16,7 +16,6 @@ import { dirname, join, relative, sep } from 'node:path';
  *  logs and the index change with ordinary git work and stay unguarded. */
 export const GIT_FILES = ['config', 'config.worktree', 'commondir', 'objects/info/alternates'];
 export const GIT_DIRS = ['hooks', 'info', 'worktrees'];
-/** Single files, relative to the project root. */
 /** Single files, relative to the project root. The root `.git` folder's parts
  *  are scanned by `scanGitDir`, with its submodules. */
 export const GUARDED_FILES = [
@@ -38,8 +37,9 @@ const SKIP_DIRS = new Set(['.git', 'node_modules']);
 export const GUARD_FILE_MAX = 1024 * 1024;
 export const GUARD_TOTAL_MAX = 8 * 1024 * 1024;
 export const GUARD_FILES_MAX = 2000;
-/** Entry budgets: the fixed paths and the deep walk count apart, so a job that
- *  floods the tree cannot hide a change to a fixed path. */
+/** Entry budgets. Each fixed path (`.git`, each guarded file and folder) has
+ *  its own budget of GUARD_FIXED_MAX, and the deep walk has GUARD_WALK_MAX, so
+ *  a job that floods one place cannot hide a change in another. */
 export const GUARD_FIXED_MAX = 10_000;
 export const GUARD_WALK_MAX = 50_000;
 /** The entry budgets in use; tests lower them. */
@@ -106,7 +106,8 @@ function walkTree(root: string, dir: string, found: Map<string, Kind>, budget: B
     const path = join(dir, name);
     const kind = kindOf(path);
     if (kind === 'dir') walkTree(root, path, found, budget);
-    else found.set(rel(root, path), kind);
+    // An entry that went away between the listing and the look is not there.
+    else if (kind !== null) found.set(rel(root, path), kind);
   }
 }
 
@@ -126,8 +127,9 @@ function scanFixed(root: string, relPath: string, whole: boolean, found: Map<str
 }
 
 /** The guarded parts of one git folder, and of the submodule git folders
- *  under its `modules` (each also a git folder, at any depth). Object stores
- *  are not walked: a submodule's objects would fill the budget. */
+ *  under its `modules` (each also a git folder, at any depth). The files of an
+ *  object store are not looked at (a submodule's objects would fill the
+ *  budget); its folders are searched for git folders. */
 function scanGitDir(root: string, gitRel: string, found: Map<string, Kind>, budget: Budget): void {
   for (const f of GIT_FILES) scanFixed(root, `${gitRel}/${f}`, false, found, budget);
   for (const d of GIT_DIRS) scanFixed(root, `${gitRel}/${d}`, true, found, budget);

@@ -68,6 +68,8 @@ interface Running {
   issuer: string;
   conversation: string;
   project: string;
+  /** The project's real folder. */
+  path: string;
   writes: boolean;
   done: Promise<void>;
 }
@@ -119,6 +121,7 @@ export class Listener {
     record.phase = status;
     record.at = this.deps.now();
     delete record.prompt;
+    delete record.guarded;
     const echo = job ?? {
       job: id, workflow: record.workflow, provider: record.provider, project: record.project,
       conversation: record.conversation,
@@ -133,6 +136,12 @@ export class Listener {
       const conversation = this.state.conversations[record.conversation];
       if (conversation && record.provider === 'codex' && !conversation.session) conversation.lost = true;
       this.deps.log('recovered_interrupted', { job: id, phase: record.phase });
+      // A write job that was never followed by a restore: its guarded files
+      // were not checked, and the snapshot is gone.
+      if (record.guarded !== undefined) {
+        this.state.blocked[record.guarded] = { at: this.deps.now(), job: id, project: record.project, why: 'interrupted' };
+        this.deps.log('project_blocked', { job: id, project: record.project, why: 'interrupted' });
+      }
       this.finish(id, record, 'interrupted', {});
     }
     this.save();
@@ -295,10 +304,14 @@ export class Listener {
     for (const [id, record] of waiting) {
       if (this.running.size >= this.deps.config.max_concurrent) break;
       if ([...this.running.values()].some((r) => r.conversation === record.conversation)) continue;
-      // A write job runs alone in its project. Two snapshots that overlap
-      // would let one job's restore put back what the other changed.
+      // A write job runs alone in its folder. Two snapshots that overlap
+      // would let one job's restore put back what the other changed. The
+      // folder counts, not the name: two project names can share a folder,
+      // and one project can lie inside another.
       const writes = this.writes(record);
-      if ([...this.running.values()].some((r) => r.project === record.project && (r.writes || writes))) continue;
+      const folder = this.deps.config.projects[record.project]?.realPath;
+      if ([...this.running.values()].some((r) => (r.writes || writes)
+        && (r.project === record.project || (folder !== undefined && overlaps(r.path, folder))))) continue;
       const now = this.deps.now();
       if (record.deadline === undefined || now >= record.deadline || record.prompt === undefined) {
         this.finish(id, record, 'refused', { reason: 'expired' });
@@ -386,6 +399,9 @@ export class Listener {
       }
     }
     record.phase = 'launching';
+    // Saved with the phase: if the listener dies before the restore, the next
+    // start blocks this folder (see `recover`).
+    if (writes) record.guarded = project.realPath;
     delete record.prompt;
     conversation.last = this.deps.now();
     // The one save that keeps a job from running twice: it must be on disk
@@ -395,7 +411,8 @@ export class Listener {
     const abort = new AbortController();
     let threadSeen = record.provider === 'claude' || record.op === 'resume';
     const entry: Running = {
-      abort, issuer: record.issuer, conversation: record.conversation, project: record.project, writes,
+      abort, issuer: record.issuer, conversation: record.conversation, project: record.project,
+      path: project.realPath, writes,
       done: Promise.resolve(),
     };
     this.running.set(id, entry);

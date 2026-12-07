@@ -6,6 +6,7 @@
 //   listen check    read the config and the files it trusts, say what is wrong
 //   listen status   what the last run left in the state file
 //   listen stop     ask a running listener to stop
+//   listen unblock  let jobs use blocked projects again, after a check by hand
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
@@ -227,7 +228,9 @@ export function blockedLines(state: ListenState): string[] {
   const lines = Object.entries(state.blocked).map(([path, b]) =>
     `Blocked: project ${b.project} (${path}) since ${new Date(b.at).toISOString()} after job ${b.job} (${b.why === 'late_change'
       ? 'a guarded file changed after the job ended'
-      : 'the guard could not scan or put back every guarded file'}).`);
+      : b.why === 'interrupted'
+        ? 'the listener stopped before it could check the guarded files'
+        : 'the guard could not scan or put back every guarded file'}).`);
   if (lines.length) {
     lines.push('No job uses a blocked project. Check its agent files, .git folders and editor settings by hand,');
     lines.push('then stop the listener and run "zas-agent listen unblock".');

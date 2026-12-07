@@ -117,8 +117,10 @@ export function buildLaunch(input: LaunchInput): LaunchSpec {
  *  later run, or the person's own terminal, does. */
 export function claudeSettings(): string {
   const paths = [
-    '.claude/**', '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', '**/CLAUDE.md', 'AGENTS.md', '**/AGENTS.md',
-    '.codex/**', '.git/**', '.vscode/**', '.idea/**', '.husky/**',
+    '.claude/**', '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', '**/CLAUDE.md', '**/CLAUDE.local.md',
+    'AGENTS.md', '**/AGENTS.md', '.codex/**', '.agents/**', '.git', '.git/**', '**/.git', '**/.git/**',
+    '.gitmodules', '**/.gitmodules', '.gitattributes', '**/.gitattributes',
+    '.vscode/**', '.idea/**', '.husky/**',
   ];
   const deny = paths.flatMap((p) => [`Edit(${p})`, `Write(${p})`]);
   return `${JSON.stringify({ permissions: { deny }, disableAllHooks: true }, null, 2)}\n`;
