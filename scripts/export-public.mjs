@@ -215,9 +215,13 @@ function rewriteImports(target) {
     const before = readFileSync(full, 'utf8');
     let prefix = toPosix(relative(dirname(full), sharedDir));
     if (!prefix.startsWith('.')) prefix = `./${prefix}`;
+    // Where the monorepo copy of this file finds the shared modules: also
+    // computed from the file's own depth (`agent/src/listen/x.ts` is one
+    // level deeper than `agent/src/x.ts`).
+    const from = toPosix(relative(dirname(join(AGENT_DIR, rel)), join(REPO_DIR, 'shared', 'src')));
     const after = before
-      .replaceAll("'../../shared/src/", `'${prefix}/`)
-      .replaceAll('"../../shared/src/', `"${prefix}/`);
+      .replaceAll(`'${from}/`, `'${prefix}/`)
+      .replaceAll(`"${from}/`, `"${prefix}/`);
     if (after !== before) {
       writeFileSync(full, after);
       rewritten += 1;
