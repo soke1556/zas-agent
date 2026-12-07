@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseArgs } from '../../src/cli.js';
-import { otherWriters, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
-import { findCommand, machineName, nextDelay, shimTarget, trustedPaths } from '../../src/listen/cli.js';
+import { checkPaths, foldersAbove, otherWriters, ownerOf, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
+import { findCommand, machineName, nextDelay, packageFolders, shimTarget, trustedPaths } from '../../src/listen/cli.js';
 import { FolderLock, LockHeldError, STALE_MS } from '../../src/listen/lock.js';
 import { buildLaunch, claudeSettings, LaunchError, runProcess, type LaunchInput } from '../../src/listen/runner.js';
 import { emptyState, loadState, saveState, StateError, type WriteFs } from '../../src/listen/state.js';
@@ -190,6 +190,8 @@ describe('who may change trusted files', () => {
     expect(otherWriters('D:(A;;FA;;;S-1-5-21-1-2-3-1002)', me)).toEqual(['S-1-5-21-1-2-3-1002']);
     // Object and conditional allow entries count.
     expect(otherWriters('D:(XA;;FW;;;WD;(@User.Title=="x"))(OA;;FW;;;AU)', me)).toEqual(['WD', 'AU']);
+    // A sandboxed app of the same account is not another account.
+    expect(otherWriters('D:(A;;FA;;;AC)(A;;FA;;;S-1-15-3-1024-1-2)(A;;FA;;;S-1-15-2-1)', me)).toEqual([]);
     // No access list at all is open to everyone.
     expect(otherWriters('D:NO_ACCESS_CONTROL', me)).toHaveLength(1);
     expect(otherWriters('', me)).toHaveLength(1);
@@ -207,6 +209,50 @@ describe('who may change trusted files', () => {
     }
   });
 
+  it('refuses a Windows file that another account owns', () => {
+    const me = 'S-1-12-1-1';
+    const win = (sddl: string): AclDeps => ({
+      platform: 'win32', sddl: () => sddl, sid: () => me, stat: () => ({ mode: 0, uid: 0 }), uid: () => 0,
+    });
+    expect(ownerOf('O:S-1-12-1-1G:S-1-12-1-9D:(A;;FA;;;SY)')).toBe(me);
+    expect(ownerOf('O:BAG:SYD:PAI(A;;FA;;;BA)')).toBe('BA');
+    expect(ownerOf('D:(A;;FA;;;BA)')).toBeNull();
+    expect(writableByOthers('C:\\x', win(`O:${me}G:SYD:(A;;FA;;;${me})`))).toBeNull();
+    expect(writableByOthers('C:\\x', win('O:BAG:SYD:(A;;FA;;;SY)'))).toBeNull();
+    // The owner may always change the access list, so a strange owner is a refusal,
+    // and "Owner Rights" then names that owner.
+    expect(writableByOthers('C:\\x', win(`O:S-1-5-21-1-2-3-1002G:SYD:(A;;FA;;;${me})(A;;FA;;;OW)`))).toMatch(/another account/);
+    expect(writableByOthers('C:\\x', win(`O:${me}G:SYD:(A;;FA;;;OW)`))).toBeNull();
+    // No owner in the answer: refuse.
+    expect(writableByOthers('C:\\x', win(`D:(A;;FA;;;${me})`))).toMatch(/who owns/);
+  });
+
+  it('checks every folder above a trusted path for move rights only', () => {
+    const me = 'S-1-12-1-1';
+    const sddl: Record<string, string> = {
+      'C:\\': 'O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464G:SYD:(A;;FA;;;BA)(A;;LC;;;AU)(A;OICIIO;SDGXGWGR;;;AU)',
+      'C:\\tools': `O:${me}G:SYD:(A;;FA;;;${me})(A;;0x1301bf;;;AU)`,
+      'C:\\tools\\bin': `O:${me}G:SYD:(A;;FA;;;${me})`,
+    };
+    const deps: AclDeps = {
+      platform: 'win32', sddl: (p) => sddl[p] ?? `O:${me}G:SYD:(A;;FA;;;${me})`, sid: () => me,
+      stat: () => ({ mode: 0, uid: 0 }), uid: () => 0,
+    };
+    expect(foldersAbove(['C:\\tools\\bin\\x.exe', 'C:\\tools\\bin'], deps)).toEqual(['C:\\tools', 'C:\\']);
+    // Everyone may add a folder to the drive root; that moves nothing.
+    expect(writableByOthers('C:\\', deps, true)).toBeNull();
+    const report = checkPaths(['C:\\tools\\bin\\x.exe', 'C:\\tools\\bin'], [], deps);
+    expect(report.refuse).toHaveLength(1);
+    expect(report.refuse[0]).toContain('tools may be moved or replaced by AU');
+  });
+
+  it('trusts the package folders of a script in node_modules', () => {
+    expect(packageFolders('/g/lib/node_modules/@scope/pkg/dist/cli.js')).toEqual([
+      '/g/lib/node_modules/@scope/pkg/dist', '/g/lib/node_modules/@scope/pkg', '/g/lib/node_modules/@scope', '/g/lib/node_modules',
+    ]);
+    expect(packageFolders('/opt/b/codex.js')).toEqual([]);
+  });
+
   it('checks mode bits and owner on POSIX', () => {
     const deps = (mode: number, uid = 501): AclDeps => ({
       platform: 'darwin', sddl: () => '', sid: () => '', stat: () => ({ mode, uid }), uid: () => 501,
@@ -214,6 +260,9 @@ describe('who may change trusted files', () => {
     expect(writableByOthers('/x', deps(0o100600))).toBeNull();
     expect(writableByOthers('/x', deps(0o100664))).toMatch(/group or other/);
     expect(writableByOthers('/x', deps(0o100600, 502))).toMatch(/another account/);
+    // A folder above: a sticky one (/tmp) lets nobody move another's entry.
+    expect(writableByOthers('/tmp', deps(0o41777, 0), true)).toBeNull();
+    expect(writableByOthers('/srv', deps(0o40777, 0), true)).toMatch(/moved or replaced/);
   });
 });
 

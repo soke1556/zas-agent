@@ -12,7 +12,7 @@ import {
   appendFileSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { ZasClient } from '../client.js';
 import { ZasError } from '../errors.js';
 import { agentHome, loadIdentity, profileDir } from '../identity.js';
@@ -156,6 +156,21 @@ function currentHash(path: string): string | null {
   try { return configHash(readFileSync(path)); } catch { return null; }
 }
 
+/** For a script inside node_modules: every folder from the outermost
+ *  node_modules down to the script. Node loads the script's imports from
+ *  these, so nobody else may add a file to any of them. */
+export function packageFolders(script: string): string[] {
+  const out: string[] = [];
+  let top = -1;
+  const chain: string[] = [];
+  for (let dir = dirname(script); dirname(dir) !== dir; dir = dirname(dir)) {
+    chain.push(dir);
+    if (basename(dir).toLowerCase() === 'node_modules') top = chain.length;
+  }
+  for (let i = 0; i < top; i += 1) out.push(chain[i]);
+  return out;
+}
+
 /** The paths the listener trusts and the ones it only warns about. */
 export function trustedPaths(
   paths: ListenPaths, config: ListenConfig, nodePath: string = process.execPath,
@@ -167,7 +182,10 @@ export function trustedPaths(
     if (!provider) continue;
     // The file and its folder: whoever may write the folder may swap the file.
     trusted.add(provider.command).add(dirname(provider.command));
-    if (provider.runner === 'node') trusted.add(nodePath).add(dirname(nodePath));
+    if (provider.runner === 'node') {
+      trusted.add(nodePath).add(dirname(nodePath));
+      for (const dir of packageFolders(provider.command)) trusted.add(dir);
+    }
   }
   const shared = Object.values(config.projects).map((p) => p.realPath);
   return { trusted: [...trusted], shared };

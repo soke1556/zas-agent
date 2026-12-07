@@ -267,12 +267,23 @@ Rules checked at start (the listener does not start if one fails):
   `max_result_chars` 200 to 30 000, `max_jobs_per_hour` 1 to 600.
 - File access: on macOS, `listen.json`, the state file and the profile folder
   must not be writable by group or others. On Windows the listener reads the
-  access list (`icacls /save`, SIDs) and refuses if any account other than
-  yours, the system or its administrators can write `listen.json`, the state
-  file, the profile folder, a provider command or that command's folder (and
-  Node with its folder, when the command is a script). One named account
-  counts, not only the broad groups, and a file with no access list counts as
-  open to everyone. The file's owner is not read. A project folder that others
+  owner and the access list (`Get-Acl`, SIDs; one PowerShell start for all
+  paths) and refuses if any account other than yours, the system or its
+  administrators owns or can write `listen.json`, the state file, the profile
+  folder, a provider command or that command's folder (and Node with its
+  folder, when the command is a script; for a script inside `node_modules`,
+  every folder from the outermost `node_modules` down to the script). One
+  named account counts, not only the broad groups, and a file with no access
+  list counts as open to everyone. Entries for app packages and capabilities
+  are passed over: Windows gives a sandboxed app a right only when the
+  account holds it too. On both systems every folder above a trusted path,
+  up to the root, is checked too: no other account may own it, or move or
+  replace what is in it (delete a child, delete the folder, change its
+  access list; on macOS a sticky folder such as `/tmp` passes). Adding a new
+  entry to such a folder is allowed, because every drive root lets all
+  accounts do that. Not checked: a `node_modules` folder that another
+  account creates above the package (Node also looks there for an import the
+  package does not hold). A project folder that others
   can write gets a warning (a drive like `E:\` gives Authenticated Users Modify
   by default).
 
@@ -439,7 +450,7 @@ Rules checked at start (the listener does not start if one fails):
   project name for the folder, a folder inside it or one around it waits too), so two snapshots of the guarded
   files never overlap; `job_timeout_minutes` per job, then the process tree is
   killed (`%SystemRoot%\System32\taskkill.exe /T /F /PID` on Windows, the
-  process group on macOS). Windows tools (`taskkill.exe`, `icacls.exe`) are
+  process group on macOS). Windows tools (`taskkill.exe`, `whoami.exe`, `powershell.exe`) are
   started by full path, never found through the current folder or `PATH`.
 - Output: stdout is capped at 8 MiB (more ends the job as `cli_error`); stderr
   is read and dropped except the last 4 KiB in memory, which never leaves the
@@ -561,7 +572,11 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
   a window of milliseconds. Right before each write the restore checks that
   the folder is still the real one under the project, and it opens the file
   without following a link where the system allows that (not on Windows);
-  this narrows the window and does not close it. A full fix needs the Job Object or a restore
+  this narrows the window and does not close it. The restore never writes
+  into a file that has a second name (a hard link): a job could link a
+  guarded path to a file outside the project. Such an entry is removed and
+  the file is made anew; a file with one name is rewritten in place, so its
+  mode and access list stay. A full fix needs the Job Object or a restore
   that writes through folder handles opened without following links, which
   Node does not offer. Other files are not guarded: a build script
   or a test file a job changed can run later in your own tools. Use write

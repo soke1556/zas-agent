@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -24,6 +24,23 @@ function project(): string {
 }
 
 describe('guard', () => {
+  it('never writes a restore into a file that has a second name', () => {
+    const r = project();
+    const snap = snapshot(r);
+    const outside = mkdtempSync(join(tmpdir(), 'zas-guard-out-'));
+    try {
+      const victim = join(outside, 'victim.txt');
+      writeFileSync(victim, 'mine');
+      rmSync(join(r, 'AGENTS.md'));
+      linkSync(victim, join(r, 'AGENTS.md'));
+      const report = restore(r, snap);
+      expect(report.failed).toEqual([]);
+      expect(report.changed).toContain('AGENTS.md');
+      expect(readFileSync(join(r, 'AGENTS.md'), 'utf8')).toBe('rules');
+      expect(readFileSync(victim, 'utf8')).toBe('mine');
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  });
+
   it('snapshots the guarded files only', () => {
     const snap = snapshot(project());
     expect([...snap.keys()].sort()).toEqual(['.git/config', '.git/hooks/pre-commit.sample', 'AGENTS.md', 'src/deep/AGENTS.md']);
