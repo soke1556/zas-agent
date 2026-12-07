@@ -218,10 +218,14 @@ function scanDeep(root: string, found: Map<string, Kind>): void {
         // A nested repository: the same parts can make git run code there.
         if (kind === 'dir') scanGitDir(root, rel(root, path), found, nestedGit);
         else if (kind !== null) found.set(rel(root, path), kind);
+        // `.GIT` is a git folder only where case is ignored; elsewhere it is
+        // an ordinary folder, so it is also walked. Case only ever widens
+        // what is guarded, never what is skipped.
+        if (kind === 'dir' && name !== '.git') deep(path);
         continue;
       }
       if (kind === 'dir') {
-        if (!SKIP_DIRS.has(lower(name))) deep(path);
+        if (!SKIP_DIRS.has(name)) deep(path);
       } else if (dir !== root && GUARDED_LOWER.has(lower(name))) {
         found.set(rel(root, path), kind);
       }

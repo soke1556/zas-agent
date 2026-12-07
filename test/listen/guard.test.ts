@@ -222,6 +222,18 @@ describe('guard', () => {
     expect(report.changed).toEqual(expect.arrayContaining(['src/claude.md', 'src/Lib/.GIT/hooks/post-checkout']));
   });
 
+  it('skips only the exact node_modules name', () => {
+    const r = project();
+    const snap = snapshot(r);
+    mkdirSync(join(r, 'NODE_MODULES', 'pkg'), { recursive: true });
+    writeFileSync(join(r, 'NODE_MODULES', 'pkg', 'AGENTS.md'), 'rules');
+    mkdirSync(join(r, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(r, 'node_modules', 'pkg', 'AGENTS.md'), 'package docs');
+    const report = restore(r, snap);
+    // On Windows both names are one folder; the case-sensitive name is walked either way.
+    expect(report.changed.some((p) => p.toLowerCase() === 'node_modules/pkg/agents.md')).toBe(true);
+  });
+
   it('a flooded guarded folder does not hide a change elsewhere', () => {
     const r = project();
     const snap = snapshot(r);
