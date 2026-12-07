@@ -51,10 +51,18 @@ the local config says `"enabled": true`.
   reads the prompt from stdin (all accepted in a probe on 2026-12-07). On
   Windows the npm `claude.cmd` shim calls a native `claude.exe`.
 - `codex exec` (0.167.1) accepts `-s <sandbox>`, `--ignore-user-config`,
-  `--ignore-rules`, `--json`, `-` (prompt from stdin) and
-  `codex exec resume <id>`. Its JSONL output starts with a `thread.started`
-  event that names the thread id. The npm `codex.cmd` shim runs
-  `node codex.js`.
+  `--ignore-rules`, `--skip-git-repo-check`, `--json`, `-` (prompt from
+  stdin) and `codex exec resume <id>`. Its JSONL output starts with a
+  `thread.started` event that names the thread id. The npm `codex.cmd` shim
+  runs `node codex.js`. Checked with the real CLI on 2026-12-07:
+  - `exec resume` has no `-s` option of its own. `-s` belongs to `exec`, so it
+    must come before `resume`: `exec -s <sandbox> resume <id> ...`.
+  - With `--ignore-user-config`, Codex does not know the folders the person
+    trusted, and refuses a folder that is not a git repository. The listener
+    passes `--skip-git-repo-check`: the project list in `listen.json` is the
+    trust list.
+  - A `new` job and then a `resume` of its thread kept the conversation.
+  - Codex read-only can read files outside the project.
 
 ## 3. Trust model
 
@@ -269,8 +277,11 @@ Rules checked at start (the listener does not start if one fails):
   `trusted`, `listener (you)` or `other writer`. Any `other writer` with send
   rights gets a warning (R1). A trusted issuer whose kind is `claude_code` or
   `codex` gets a warning (R3). A hosted issuer gets a note (R1a).
-- the results roster: who can read results (the issuer must, to get them).
+- the results roster: who can read results. An issuer without active read
+  access gets a warning, because it cannot get its answers.
 - each project's mode, with write modes shown as "can change files".
+- a warning when an issuer may send Codex jobs: Codex can read any file the
+  person can read (R5).
 
 ## 6. Running
 
@@ -340,12 +351,29 @@ Rules checked at start (the listener does not start if one fails):
   listener makes a UUID, saves it, then adds `--session-id <uuid>`. `resume`:
   `--resume <uuid>`. The final JSON gives `result`, `is_error` and
   `permission_denials`.
-- **Codex.** Fixed flags: `exec --json --ignore-user-config --ignore-rules
-  -s <sandbox> -` (`new`), or `exec resume <thread-id> --json
-  --ignore-user-config --ignore-rules -s <sandbox> -` (`resume`). The thread
-  id is taken only from the first top-level `thread.started` event, checked
-  against the rule above, and saved at once. The listener does not pass
-  `--skip-git-repo-check`. Codex auth still comes from `CODEX_HOME`.
+- **Codex.** Fixed flags: `exec -s <sandbox> --json --ignore-user-config
+  --ignore-rules --skip-git-repo-check -` (`new`), or `exec -s <sandbox>
+  resume <thread-id> --json --ignore-user-config --ignore-rules
+  --skip-git-repo-check -` (`resume`). The thread id is taken only from the
+  first top-level `thread.started` event, checked against the rule above,
+  and saved at once. Codex auth still comes from `CODEX_HOME`.
+- **Guarded files.** A job in a write mode (`acceptEdits` or
+  `workspace-write`) runs between a snapshot and a restore of the guarded
+  files: `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+  `.git/config`, everything under `.claude`, `.codex`, `.agents`,
+  `.git/hooks`, `.vscode`, `.idea` and `.husky`, and any `CLAUDE.md`,
+  `CLAUDE.local.md` or `AGENTS.md` in a subfolder (`.git` and
+  `node_modules` are not walked). The deny rules above cover Claude Code
+  only; Codex has no such rule, and a rule is not a check. Before launch the
+  listener reads these files. If one is a link or not a plain file, is over
+  1 MiB, or they are over 2 000 files or 8 MiB together, or the walk passes
+  50 000 entries, the job is not launched and ends as `failed: guard_failed`.
+  After the process ends (for any reason), the listener puts back each
+  changed or removed file and removes each new one. If it changed anything,
+  the job ends as `failed: guarded_files_changed`, with the paths in
+  `guarded` (at most 20) and any it could not put back in `not_restored`.
+  The answer is not sent, because it can rest on the changed files. A job
+  that must edit these files cannot run in listen mode.
 - **Environment.** The child gets an allowlist, not the listener's
   environment: `PATH`, `HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
   `APPDATA`, `LOCALAPPDATA`, `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`,
@@ -353,13 +381,18 @@ Rules checked at start (the listener does not start if one fails):
   `USER`, `USERNAME`, `LOGNAME`, `SHELL`, `CODEX_HOME`, the names in the
   provider's `env` list, and `ZAS_LISTEN_JOB=<job id>`. The webhook secret
   variable and any `ZAS_*` variable are never passed, even if listed. The
-  listener's Zas keys are in the OS secret store, not in the environment.
+  listener's Zas keys are in the OS secret store, not in the environment
+  (but see the note below this list: a job can still reach them).
 - Working directory: the project's real path, checked again just before
   launch.
 - Limits: `max_concurrent` jobs at a time; one turn at a time per
   conversation (later turns wait in order, at most 3 waiting, then
-  `refused: busy`); `job_timeout_minutes` per job, then the process tree is
-  killed (`taskkill /T /F /PID` on Windows, the process group on macOS).
+  `refused: busy`); a write job runs alone in its project (it waits for the
+  other jobs there, and they wait for it), so two snapshots of the guarded
+  files never overlap; `job_timeout_minutes` per job, then the process tree is
+  killed (`%SystemRoot%\System32\taskkill.exe /T /F /PID` on Windows, the
+  process group on macOS). Windows tools (`taskkill.exe`, `icacls.exe`) are
+  started by full path, never found through the current folder or `PATH`.
 - Output: stdout is capped at 8 MiB (more ends the job as `cli_error`); stderr
   is read and dropped except the last 4 KiB in memory, which never leaves the
   process.
@@ -368,7 +401,18 @@ What read-only means here: `default`/`plan` and `read-only` stop the CLI from
 changing files, but the CLI can still read any file the person can read and
 put it in its answer. The answer goes to the results channel, which the
 issuer reads. Read-only is not confidential. Point projects only at folders
-whose contents the issuer may see.
+whose contents the issuer may see. Codex read-only is not limited to the
+project folder: it can read the listener's profile folder, other Zas
+profiles, SSH keys and anything else the person can read. Give Codex only to
+issuers you would trust with that (R5).
+
+The listener's own agent keys are not safe from a job either. The job runs as
+the same OS user, and DPAPI (Windows), the Keychain (macOS) and the Secret
+Service (Linux) all answer that user. So the listener refuses to run with an
+agent that can reach any channel other than the inbox and the results
+(checked with the channels, every 10 minutes and in `listen check`). A
+stolen listener key then gives no more than reading the inbox and posting
+to the results channel. Pair a profile used only for listen mode.
 
 ## 9. State and recovery
 
@@ -417,8 +461,8 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
 `unknown_project`, `provider_not_configured`, `expired`, `edited`,
 `grant_inactive`, `conversation_exists`, `unknown_conversation`,
 `not_your_conversation`, `conversation_lost`, `busy`, `rate_limited`,
-`project_moved`, `config_changed`, `launch_failed`, `timeout`,
-`permission_denied`, `cli_error`.
+`project_moved`, `config_changed`, `launch_failed`, `guard_failed`,
+`guarded_files_changed`, `timeout`, `permission_denied`, `cli_error`.
 
 ## 10. Residual risks and the upstream changes they need
 
@@ -450,15 +494,19 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
 - **R5. Results hold model output and can hold secrets.** Section 8 explains
   that read-only is not confidential. The child's environment is an
   allowlist, so the listener's own secrets are not in it. Files the person can
-  read are still readable by the CLI.
+  read are still readable by the CLI; for Codex this includes files outside
+  the project. `listen check` and `listen` warn when an issuer may send Codex
+  jobs. Upstream change to remove it: a Codex sandbox mode that limits reads
+  to the project, or a separate OS account for the listener.
 - **R6. The person's own device as issuer** (`owner_devices.allowed`) trusts
   every device signed in to the account. Off by default.
 - **R7. Write modes can change the project.** `acceptEdits` and
   `workspace-write` can change project files that later run in the person's
-  own tools (build scripts, test files). The deny list in section 8 covers the
-  known settings and hook files for Claude Code. For Codex, the listener
-  relies on its sandbox. Use write modes only for projects you review before
-  you run them.
+  own tools (build scripts, test files). The guarded files in section 8
+  (agent instructions, agent and editor settings, git hooks) are put back
+  after every write job, for both CLIs. Other files are not: a build script
+  or a test file a job changed can run later in your own tools. Use write
+  modes only for projects you review before you run them.
 - **R8. Interrupted output.** After a crash in `running`, a Claude Code
   conversation may hold half a turn. The next `resume` continues from it.
 

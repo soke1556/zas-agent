@@ -4,7 +4,7 @@
 // servers), because that setup was written for the person at the keyboard,
 // not for a note from a remote issuer.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import type { ClaudeMode, CodexSandbox, ProjectConfig, ProviderConfig } from './config.js';
 import type { Op, Provider } from './job.js';
 
@@ -89,12 +89,16 @@ export function buildLaunch(input: LaunchInput): LaunchSpec {
   } else {
     const sandbox = project.codex?.sandbox;
     if (!sandbox || !CODEX_SANDBOX_SET.has(sandbox)) throw new LaunchError('bad sandbox');
-    args.push('exec');
+    // `-s` belongs to `exec`: `exec resume` has no sandbox option of its own,
+    // so the flag must come before `resume`.
+    args.push('exec', '-s', sandbox);
     if (op === 'resume') {
       if (!session || !UUID_RE.test(session)) throw new LaunchError('bad thread id');
       args.push('resume', session);
     } else if (session !== undefined) throw new LaunchError('a new Codex job has no thread id');
-    args.push('--json', '--ignore-user-config', '--ignore-rules', '-s', sandbox, '-');
+    // The project list in listen.json is the trust list; the user config that
+    // holds Codex's own is ignored, so its git-repo check is skipped.
+    args.push('--json', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-');
   }
   for (const arg of args) {
     if (arg.includes('\0') || /[\r\n]/.test(arg)) throw new LaunchError('bad argument');
@@ -146,10 +150,17 @@ export interface RunOptions {
   maxStdout?: number;
 }
 
+/** A Windows tool by its full path, so a file of the same name in the current
+ *  folder or on PATH is never run in its place. */
+export function systemTool(name: string, env: NodeJS.ProcessEnv = process.env): string {
+  const root = env.SystemRoot ?? env.windir ?? 'C:\\Windows';
+  return join(isAbsolute(root) ? root : 'C:\\Windows', 'System32', name);
+}
+
 export function killTree(child: ChildProcess): void {
   if (child.pid === undefined || child.exitCode !== null) return;
   if (process.platform === 'win32') {
-    const killer = nodeSpawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+    const killer = nodeSpawn(systemTool('taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
     killer.on('error', () => { try { child.kill('SIGKILL'); } catch { /* gone */ } });
   } else {
     try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }

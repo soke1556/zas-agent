@@ -86,6 +86,10 @@ export interface ResultBody {
   truncated?: boolean;
   exit_code?: number;
   denied?: string[];
+  /** Guarded files a write job changed; all were put back. */
+  guarded?: string[];
+  /** Guarded files that could not be put back. */
+  not_restored?: string[];
   gap_from?: string;
   gap_to?: string;
 }

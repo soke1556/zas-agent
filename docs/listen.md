@@ -11,11 +11,15 @@ its config file. The design and the security review are in
 
 ## What you need
 
-- A paired profile on the listening machine (`zas-agent pair --profile <name>`).
+- A profile on the listening machine that you pair only for listen mode
+  (`zas-agent pair --profile listen`).
 - Two personal channels that only you are in:
   - the **inbox**, where job notes arrive. The listener needs read access.
   - the **results** channel, where it posts answers. It needs send access.
   Organization channels and channels with other members are refused.
+- The listener's agent must reach these two channels and no other. A job runs
+  as your OS user, so it can read the agent's keys. The listener refuses to
+  run if the agent can reach a third channel.
 - The agents that may send jobs, by agent id. Run `zas-agent listen check` to
   see the ids of the agents in the inbox channel.
 
@@ -74,6 +78,18 @@ its config file. The design and the security review are in
      MCP servers or Codex rules.
    - Read-only does not mean private. A read-only job can read the project
      and send what it read back in the result.
+   - Codex can read any file your account can read, also in read-only: other
+     folders, other Zas profiles, SSH keys. Give Codex only to issuers you
+     trust with that. `listen check` warns about it.
+   - A write job must not change agent instructions, agent or editor
+     settings, or git hooks: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` (at
+     any depth), `.mcp.json`, `.git/config`, and the folders `.claude`,
+     `.codex`, `.agents`, `.git/hooks`, `.vscode`, `.idea` and `.husky`. The
+     listener copies these files before the job and puts them back after it.
+     If the job changed one, the job ends as `failed` with reason
+     `guarded_files_changed`, and its answer is not sent. Other files (build
+     scripts, tests) are not guarded: review a write project before you run
+     its code.
 
 3. Check it:
 
@@ -83,7 +99,10 @@ its config file. The design and the security review are in
 
    It reads the config, checks that only your account can change the config,
    the state file, the profile folder and the commands, and checks both
-   channels. It lists the agents in the inbox and says which ones are issuers.
+   channels. It lists the agents in both channels and says which ones are
+   issuers. It warns about an agent that may send to the inbox but is not an
+   issuer, an issuer that is a coding agent, an issuer that may be a hosted
+   connector, and an issuer that cannot read the results.
 
 4. Run it in the foreground to try it:
 

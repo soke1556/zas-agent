@@ -3,6 +3,7 @@
 // have happened, so a crash at any point leads to "not run again", never to
 // "run twice".
 import type { ListenConfig } from './config.js';
+import type { Guard, GuardReport, Snapshot } from './guard.js';
 import { PAGE_SIZE, type ListenZas, type PagedRow } from './inbox.js';
 import { clip, jobEcho, resultText, type Job, type ResultBody, type ResultStatus } from './job.js';
 import {
@@ -34,6 +35,8 @@ export interface ListenerDeps {
   log(event: string, fields?: LogFields): void;
   realpath(path: string): string | null;
   run(spec: LaunchSpec, prompt: string, options: RunOptions): Promise<RunOutcome>;
+  /** Snapshot and restore of the guarded files around a write job. */
+  guard: Guard;
   claudeFiles: { mcp: string; settings: string };
   nodePath: string;
   env: NodeJS.ProcessEnv;
@@ -48,6 +51,8 @@ interface Running {
   reason?: AbortReason;
   issuer: string;
   conversation: string;
+  project: string;
+  writes: boolean;
   done: Promise<void>;
 }
 
@@ -274,6 +279,10 @@ export class Listener {
     for (const [id, record] of waiting) {
       if (this.running.size >= this.deps.config.max_concurrent) break;
       if ([...this.running.values()].some((r) => r.conversation === record.conversation)) continue;
+      // A write job runs alone in its project. Two snapshots that overlap
+      // would let one job's restore put back what the other changed.
+      const writes = this.writes(record);
+      if ([...this.running.values()].some((r) => r.project === record.project && (r.writes || writes))) continue;
       const now = this.deps.now();
       if (record.deadline === undefined || now >= record.deadline || record.prompt === undefined) {
         this.finish(id, record, 'refused', { reason: 'expired' });
@@ -296,6 +305,14 @@ export class Listener {
       this.launch(id, record);
     }
     this.save();
+  }
+
+  /** Whether the job's mode lets the CLI change files. Unknown counts as yes. */
+  private writes(record: JobRecord): boolean {
+    const project = this.deps.config.projects[record.project];
+    return record.provider === 'claude'
+      ? project?.claude?.permission_mode !== 'plan' && project?.claude?.permission_mode !== 'default'
+      : project?.codex?.sandbox !== 'read-only';
   }
 
   private launch(id: string, record: JobRecord): void {
@@ -330,6 +347,20 @@ export class Listener {
       this.finish(id, record, 'failed', { reason: 'launch_failed' });
       return;
     }
+    // A job that may change files runs between a snapshot of the guarded
+    // files and a restore of them.
+    const writes = this.writes(record);
+    let before: Snapshot | null = null;
+    if (writes) {
+      try {
+        before = this.deps.guard.snapshot(project.realPath);
+      } catch (err) {
+        this.deps.log('guard_refused', { job: id, error: (err as Error).message.slice(0, 160) });
+        if (record.op === 'new') delete this.state.conversations[record.conversation];
+        this.finish(id, record, 'failed', { reason: 'guard_failed' });
+        return;
+      }
+    }
     record.phase = 'launching';
     delete record.prompt;
     conversation.last = this.deps.now();
@@ -340,7 +371,8 @@ export class Listener {
     const abort = new AbortController();
     let threadSeen = record.provider === 'claude' || record.op === 'resume';
     const entry: Running = {
-      abort, issuer: record.issuer, conversation: record.conversation, done: Promise.resolve(),
+      abort, issuer: record.issuer, conversation: record.conversation, project: record.project, writes,
+      done: Promise.resolve(),
     };
     this.running.set(id, entry);
     this.deps.log('launching', { job: id });
@@ -361,7 +393,20 @@ export class Listener {
           this.save();
         }
       } : undefined,
-    }).then((outcome) => this.ended(id, record, outcome, entry.reason));
+    }).then((outcome) => {
+      let guard: GuardReport | null = null;
+      if (before) {
+        try {
+          guard = this.deps.guard.restore(project.realPath, before);
+        } catch {
+          guard = { changed: [], failed: ['(restore)'] };
+        }
+        if (guard.changed.length > 0 || guard.failed.length > 0) {
+          this.deps.log('guard_restored', { job: id, changed: guard.changed.length, failed: guard.failed.length });
+        }
+      }
+      this.ended(id, record, outcome, entry.reason, guard);
+    });
   }
 
   private echo(id: string, record: JobRecord): Partial<ResultBody> {
@@ -371,7 +416,9 @@ export class Listener {
     };
   }
 
-  private ended(id: string, record: JobRecord, outcome: RunOutcome, reason: AbortReason | undefined): void {
+  private ended(
+    id: string, record: JobRecord, outcome: RunOutcome, reason: AbortReason | undefined, guard: GuardReport | null = null,
+  ): void {
     this.running.delete(id);
     const conversation = this.state.conversations[record.conversation];
     if (conversation) conversation.last = this.deps.now();
@@ -380,7 +427,15 @@ export class Listener {
     }
     const exit = outcome.code ?? undefined;
     this.deps.log('ended', { job: id, code: outcome.code ?? -1, timed_out: outcome.timedOut, reason });
-    if (reason === 'stop') this.finish(id, record, 'interrupted', {});
+    const touched = guard && (guard.changed.length > 0 || guard.failed.length > 0);
+    if (touched) {
+      // The job's answer may rest on files it was not allowed to change.
+      this.finish(id, record, 'failed', {
+        reason: 'guarded_files_changed',
+        guarded: guard.changed.slice(0, 20),
+        ...(guard.failed.length > 0 ? { not_restored: guard.failed.slice(0, 20) } : {}),
+      });
+    } else if (reason === 'stop') this.finish(id, record, 'interrupted', {});
     else if (reason === 'grant') this.finish(id, record, 'failed', { reason: 'grant_inactive' });
     else if (outcome.spawnError) {
       if (record.op === 'new') delete this.state.conversations[record.conversation];
