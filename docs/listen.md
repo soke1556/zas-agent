@@ -95,8 +95,9 @@ its config file. The design and the security review are in
      `guarded_files_changed`, and its answer is not sent. Other files (build
      scripts, tests) are not guarded: review a write project before you run
      its code.
-   - If the listener could not put every guarded file back, or a file changed
-     after the job ended, it **blocks the project's folder**. Every later job
+   - If the listener could not put every guarded file back, a file changed
+     after the job ended, or the listener stopped (crash, power loss) while a
+     write job ran, it **blocks the project's folder**. Every later job
      in that folder, in a folder inside it or around it, is refused with
      `project_blocked`, read-only jobs too, whatever project name it uses. `listen status` shows
      it. Check the project by hand, stop the listener, then run

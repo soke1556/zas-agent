@@ -347,7 +347,9 @@ Rules checked at start (the listener does not start if one fails):
   hooks, no MCP servers from the person's setup or the project). The
   listener-written settings file holds deny rules for files that could raise
   later rights: `.claude/**`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`,
-  `AGENTS.md`, `.codex/**`, `.git/**`, `.vscode/**`, `.idea/**`. `new`: the
+  `AGENTS.md`, `.codex/**`, `.agents/**`, `.git/**`, `.gitmodules`,
+  `.gitattributes`, `.vscode/**`, `.idea/**`, `.husky/**`, and the instruction
+  files, `.git` folders, `.gitmodules` and `.gitattributes` of subfolders. `new`: the
   listener makes a UUID, saves it, then adds `--session-id <uuid>`. `resume`:
   `--resume <uuid>`. The final JSON gives `result`, `is_error` and
   `permission_denials`.
@@ -406,7 +408,10 @@ Rules checked at start (the listener does not start if one fails):
   also in a read-only job. So when a restore reports any path in
   `not_restored`, or the second look finds a change, the listener records the
   project's real folder path in the state's `blocked` list (log
-  `project_blocked`). Every later job, read-only included, whose project
+  `project_blocked`). The same happens on start for a write job found in
+  `launching` or `running`: the listener stopped before the restore, the
+  snapshot is gone, and nothing checked the guarded files (the job record
+  keeps the folder in `guarded` from launch until the check). Every later job, read-only included, whose project
   folder is that folder, sits inside it or holds it is refused with
   `project_blocked`, whatever project name it uses. `listen` and `listen status` name blocked projects. A
   person checks the project by hand, stops the listener, and runs
@@ -425,8 +430,9 @@ Rules checked at start (the listener does not start if one fails):
   launch.
 - Limits: `max_concurrent` jobs at a time; one turn at a time per
   conversation (later turns wait in order, at most 3 waiting, then
-  `refused: busy`); a write job runs alone in its project (it waits for the
-  other jobs there, and they wait for it), so two snapshots of the guarded
+  `refused: busy`); a write job runs alone in its folder (it waits for the
+  other jobs there, and they wait for it; the real folder counts, so a second
+  project name for the folder, a folder inside it or one around it waits too), so two snapshots of the guarded
   files never overlap; `job_timeout_minutes` per job, then the process tree is
   killed (`%SystemRoot%\System32\taskkill.exe /T /F /PID` on Windows, the
   process group on macOS). Windows tools (`taskkill.exe`, `icacls.exe`) are

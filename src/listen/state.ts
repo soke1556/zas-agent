@@ -50,6 +50,9 @@ export interface JobRecord {
   /** Kept only while a job waits; dropped once it runs. */
   prompt?: string;
   deadline?: number;
+  /** The real folder of a write job, from its launch until its guarded files
+   *  were checked. A job found open with this field blocks the folder. */
+  guarded?: string;
 }
 
 export interface ListenState {
@@ -82,7 +85,7 @@ export interface BlockedProject {
   job: string;
   /** The project name the job used, for messages only. */
   project: string;
-  why: 'not_restored' | 'late_change';
+  why: 'not_restored' | 'late_change' | 'interrupted';
 }
 
 export interface OutboxEntry {

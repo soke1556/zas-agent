@@ -284,6 +284,70 @@ describe('listener', () => {
     expect(h.calls[2].spec.cwd).toBe('C:\\work\\rw');
   });
 
+  it('holds a write job while a job runs in a folder that overlaps, under another name', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    // A second name for a folder inside `rw`, read-only.
+    config.projects.inner = { ...config.projects.demo, path: 'C:\\inner', realPath: 'C:\\work\\rw\\sub' };
+    // A second name for the `rw` folder itself, with write modes.
+    config.projects.twin = { ...config.projects.rw, path: 'C:\\twin' };
+    config.issuers[0].projects.push('inner', 'twin');
+    const h = new Harness(config);
+    h.send(job({ project: 'rw', conversation: 'w1' }));
+    h.send(job({ project: 'twin', conversation: 'w2' }));
+    h.send(job({ project: 'inner', conversation: 'r1' }));
+    await h.listener.tick();
+    expect(h.calls.map((c) => c.spec.cwd)).toEqual(['C:\\work\\rw']);
+    h.calls[0].finish(claudeDone('one'));
+    await h.settle();
+    await h.listener.tick();
+    // The twin write job runs next; the read job inside its folder still waits.
+    expect(h.calls.map((c) => c.spec.cwd)).toEqual(['C:\\work\\rw', 'C:\\work\\rw']);
+    h.calls[1].finish(claudeDone('two'));
+    await h.settle();
+    await h.listener.tick();
+    expect(h.calls[2].spec.cwd).toBe('C:\\work\\rw\\sub');
+  });
+
+  it('blocks the folder of a write job that a crash cut off before the restore', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    const j = job({ project: 'rw' });
+    h.send(j);
+    await h.listener.tick();
+    expect(h.state.jobs[j.job].guarded).toBe('C:\\work\\rw');
+    h.restart();
+    expect(h.state.jobs[j.job].phase).toBe('interrupted');
+    expect(h.state.jobs[j.job].guarded).toBeUndefined();
+    expect(h.state.blocked['C:\\work\\rw']).toMatchObject({ job: j.job, project: 'rw', why: 'interrupted' });
+    h.send(job({ project: 'rw' }));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(1);
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'refused', reason: 'project_blocked' });
+  });
+
+  it('does not block after a crash in a read-only job, or after a write job that ended', async () => {
+    const h = new Harness();
+    h.send(job());
+    await h.listener.tick();
+    h.restart();
+    expect(h.state.blocked).toEqual({});
+
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const w = new Harness(config);
+    const j = job({ project: 'rw' });
+    w.send(j);
+    await w.listener.tick();
+    w.calls[0].finish(claudeDone('ok'));
+    await w.settle();
+    expect(w.state.jobs[j.job].guarded).toBeUndefined();
+    w.restart();
+    expect(w.state.blocked).toEqual({});
+  });
+
   it('takes no snapshot for a read-only job', async () => {
     const h = new Harness();
     h.send(job());
