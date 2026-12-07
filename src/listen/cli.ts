@@ -157,15 +157,20 @@ function currentHash(path: string): string | null {
 }
 
 /** The paths the listener trusts and the ones it only warns about. */
-export function trustedPaths(paths: ListenPaths, config: ListenConfig): { trusted: string[]; shared: string[] } {
-  const trusted = [paths.dir, paths.config];
-  if (existsSync(paths.state)) trusted.push(paths.state);
+export function trustedPaths(
+  paths: ListenPaths, config: ListenConfig, nodePath: string = process.execPath,
+): { trusted: string[]; shared: string[] } {
+  const trusted = new Set([paths.dir, paths.config]);
+  if (existsSync(paths.state)) trusted.add(paths.state);
   for (const p of PROVIDERS) {
-    const command = config.providers[p]?.command;
-    if (command) trusted.push(command);
+    const provider = config.providers[p];
+    if (!provider) continue;
+    // The file and its folder: whoever may write the folder may swap the file.
+    trusted.add(provider.command).add(dirname(provider.command));
+    if (provider.runner === 'node') trusted.add(nodePath).add(dirname(nodePath));
   }
   const shared = Object.values(config.projects).map((p) => p.realPath);
-  return { trusted, shared };
+  return { trusted: [...trusted], shared };
 }
 
 function rotateLog(path: string): void {
