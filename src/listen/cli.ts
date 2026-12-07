@@ -292,14 +292,20 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
   const paths = listenPaths(profile);
 
   if (sub === 'init') {
-    if (existsSync(paths.config)) { log(`${paths.config} already exists. Edit it by hand.`); return 1; }
     if (!loadIdentity(profile)) { log(`Profile "${profile}" is not paired. Run "zas-agent pair --profile ${profile}" first.`); return 1; }
     const commands: Partial<Record<Provider, string>> = {};
     const claude = findCommand('claude', env);
     const codex = findCommand('codex', env);
     if (claude) commands.claude = claude;
     if (codex) commands.codex = codex;
-    writeFileSync(paths.config, templateConfig(machineName(), commands), { mode: 0o600, flag: 'wx' });
+    // "wx" fails when the file is there, so no check before the write can go stale.
+    try {
+      writeFileSync(paths.config, templateConfig(machineName(), commands), { mode: 0o600, flag: 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      log(`${paths.config} already exists. Edit it by hand.`);
+      return 1;
+    }
     log(`Wrote ${paths.config}. It is disabled.`);
     log('Fill in issuers, projects and channels, set "enabled": true, then run "zas-agent listen check".');
     if (!claude) log('Claude Code was not found on PATH; add providers.claude.command by hand if you want it.');
