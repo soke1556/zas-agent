@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ListenConfig } from '../../src/listen/config.js';
 import { GuardError, type GuardReport } from '../../src/listen/guard.js';
-import { Listener, type ListenerDeps } from '../../src/listen/listener.js';
+import { Listener, overlaps, type ListenerDeps } from '../../src/listen/listener.js';
 import type { LaunchSpec, RunOptions, RunOutcome } from '../../src/listen/runner.js';
 import { emptyState, type ListenState } from '../../src/listen/state.js';
 import { baseConfig, FakeZas, ISSUER, job, OTHER, row, sealed, T0 } from './helpers.js';
@@ -197,7 +197,7 @@ describe('listener', () => {
     await h.listener.flush();
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guarded_files_changed', guarded: ['AGENTS.md'] });
     expect(h.logs.some(([e]) => e === 'guard_late_change')).toBe(true);
-    expect(h.state.blocked.rw).toMatchObject({ why: 'late_change' });
+    expect(h.state.blocked['C:\\work\\rw']).toMatchObject({ why: 'late_change', project: 'rw' });
     // No job, read-only or not, uses a blocked project.
     h.send(job({ project: 'rw', conversation: 'after', job: 'job-after' }));
     await h.listener.tick();
@@ -217,7 +217,28 @@ describe('listener', () => {
     await h.settle();
     await h.listener.flush();
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', not_restored: ['(project tree)'] });
-    expect(h.state.blocked.rw).toMatchObject({ why: 'not_restored' });
+    expect(h.state.blocked['C:\\work\\rw']).toMatchObject({ why: 'not_restored' });
+  });
+
+  it('refuses another project name for a blocked folder or a folder inside it', async () => {
+    const config = baseConfig();
+    config.projects.alias = { ...config.projects.demo, path: 'C:\\alias', realPath: 'C:\\work\\rw\\sub' };
+    config.issuers[0].projects.push('alias');
+    const h = new Harness(config);
+    h.state.blocked['C:\\work\\rw'] = { at: T0, job: 'old', project: 'rw', why: 'not_restored' };
+    h.send(job({ project: 'alias' }));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'refused', reason: 'project_blocked' });
+  });
+
+  it('tells whether two folders overlap', () => {
+    expect(overlaps('C:\\work\\rw', 'C:\\work\\rw')).toBe(true);
+    expect(overlaps('C:\\work\\rw', 'C:\\work\\rw\\sub')).toBe(true);
+    expect(overlaps('C:\\work\\rw\\sub', 'C:\\work')).toBe(true);
+    expect(overlaps('C:\\work\\rw', 'C:\\work\\rw2')).toBe(false);
+    expect(overlaps('C:\\work\\rw', 'C:\\other')).toBe(false);
   });
 
   it('does not block a project whose guarded change was put back in full', async () => {

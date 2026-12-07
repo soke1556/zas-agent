@@ -224,8 +224,8 @@ export function rosterReport(
 
 /** Blocked projects, for `status` and `run`. */
 export function blockedLines(state: ListenState): string[] {
-  const lines = Object.entries(state.blocked).map(([name, b]) =>
-    `Blocked: project ${name} since ${new Date(b.at).toISOString()} after job ${b.job} (${b.why === 'late_change'
+  const lines = Object.entries(state.blocked).map(([path, b]) =>
+    `Blocked: project ${b.project} (${path}) since ${new Date(b.at).toISOString()} after job ${b.job} (${b.why === 'late_change'
       ? 'a guarded file changed after the job ended'
       : 'the guard could not scan or put back every guarded file'}).`);
   if (lines.length) {
@@ -304,7 +304,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     try {
       let state: ListenState | null;
       try { state = loadState(paths.state); } catch (err) { log((err as Error).message); return 1; }
-      const names = state ? Object.keys(state.blocked) : [];
+      const names = state ? Object.entries(state.blocked).map(([path, b]) => `${b.project} (${path})`) : [];
       if (!state || names.length === 0) { log('No project is blocked.'); return 0; }
       state.blocked = {};
       saveState(paths.state, state);
