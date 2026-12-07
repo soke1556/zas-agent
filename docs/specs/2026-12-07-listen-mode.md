@@ -379,7 +379,9 @@ Rules checked at start (the listener does not start if one fails):
   `node_modules`. The deny rules above cover Claude Code only; Codex has no
   such rule, and a rule is not a check. No link is followed: a link or
   junction on the way to a guarded path is itself the guarded entry, and a
-  restore removes it and never writes through it. Before launch the
+  restore removes it and never writes through it. Names are compared
+  without case (Windows and macOS ignore it), and a `HEAD` is looked up by
+  the file system's own rules. Before launch the
   listener reads these files. If one is a link or not a plain file, is over
   1 MiB, or they are over 2 000 files or 8 MiB together, or a walk passes its
   budget (10 000 entries for each fixed path, 50 000 for the project tree),

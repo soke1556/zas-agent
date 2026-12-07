@@ -26,6 +26,12 @@ export const GUARDED_FILES = [
 export const GUARDED_DIRS = ['.claude', '.codex', '.agents', '.vscode', '.idea', '.husky'];
 /** Names guarded at any depth (instruction files of a subfolder). */
 export const GUARDED_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.gitmodules', '.gitattributes']);
+/** Names are compared without case: Windows and macOS ignore it, so a tool
+ *  that opens `CLAUDE.md` also opens `claude.md`. Erring this way only guards more. */
+const GUARDED_LOWER = new Set([...GUARDED_NAMES].map((n) => n.toLowerCase()));
+const lower = (name: string): string => name.toLowerCase();
+/** Whether a folder holds a HEAD, by the file system's own case rules. */
+const hasHead = (dir: string): boolean => kindOf(join(dir, 'HEAD')) !== null;
 /** Folders the deep walk does not enter. A nested `.git` is guarded instead. */
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
@@ -139,13 +145,21 @@ function scanGitDir(root: string, gitRel: string, found: Map<string, Kind>, budg
   const walk = (dir: string, underGit: boolean, top: boolean): void => {
     let names: string[];
     try { names = readdirSync(dir); } catch { return; }
-    const isGit = !top && names.includes('HEAD');
+    const isGit = !top && hasHead(dir);
     // `modules` is walked by the nested scanGitDir.
     if (isGit) scanGitDir(root, rel(root, dir), found, budget);
     for (const name of names) {
-      if (isGit && name === 'modules') continue;
+      if (isGit && lower(name) === 'modules') continue;
       const path = join(dir, name);
-      if (isGit && name === 'objects') { objectFolders(path); continue; }
+      if (isGit && lower(name) === 'objects') {
+        // What stands at `objects` is checked first: a link or file there is
+        // recorded and removed, never followed.
+        budget.take();
+        const kind = kindOf(path);
+        if (kind === 'dir') objectFolders(path);
+        else if (kind !== null) found.set(rel(root, path), kind);
+        continue;
+      }
       budget.take();
       const kind = kindOf(path);
       if (kind === 'dir') walk(path, underGit || isGit, false);
@@ -159,7 +173,7 @@ function scanGitDir(root: string, gitRel: string, found: Map<string, Kind>, budg
   const objectFolders = (dir: string): void => {
     let entries: Dirent[];
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    if (entries.some((e) => e.name === 'HEAD')) { walk(dir, true, false); return; }
+    if (hasHead(dir)) { walk(dir, true, false); return; }
     for (const e of entries) {
       const path = join(dir, e.name);
       if (e.isSymbolicLink()) { budget.take(); found.set(rel(root, path), 'link'); }
@@ -200,15 +214,15 @@ function scanDeep(root: string, found: Map<string, Kind>): void {
       budget.take();
       const path = join(dir, name);
       const kind = kindOf(path);
-      if (dir !== root && name === '.git') {
+      if (dir !== root && lower(name) === '.git') {
         // A nested repository: the same parts can make git run code there.
         if (kind === 'dir') scanGitDir(root, rel(root, path), found, nestedGit);
         else if (kind !== null) found.set(rel(root, path), kind);
         continue;
       }
       if (kind === 'dir') {
-        if (!SKIP_DIRS.has(name)) deep(path);
-      } else if (dir !== root && GUARDED_NAMES.has(name)) {
+        if (!SKIP_DIRS.has(lower(name))) deep(path);
+      } else if (dir !== root && GUARDED_LOWER.has(lower(name))) {
         found.set(rel(root, path), kind);
       }
     }
