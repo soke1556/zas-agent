@@ -267,10 +267,14 @@ Rules checked at start (the listener does not start if one fails):
   `max_result_chars` 200 to 30 000, `max_jobs_per_hour` 1 to 600.
 - File access: on macOS, `listen.json`, the state file and the profile folder
   must not be writable by group or others. On Windows the listener reads the
-  access list (`icacls /save`, SIDs) and refuses if Everyone, Authenticated
-  Users or Users can write `listen.json`, the state file, the profile folder or
-  a provider command. A project folder that those groups can write gets a
-  warning (a drive like `E:\` gives Authenticated Users Modify by default).
+  access list (`icacls /save`, SIDs) and refuses if any account other than
+  yours, the system or its administrators can write `listen.json`, the state
+  file, the profile folder, a provider command or that command's folder (and
+  Node with its folder, when the command is a script). One named account
+  counts, not only the broad groups, and a file with no access list counts as
+  open to everyone. The file's owner is not read. A project folder that others
+  can write gets a warning (a drive like `E:\` gives Authenticated Users Modify
+  by default).
 
 `zas-agent listen check` validates the config and prints:
 - the inbox roster: each agent's name, kind, uid and send/read state, marked
@@ -554,7 +558,10 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
   CLI. Such a process can also race the restore: it can swap a folder for a
   link between the check and the write. A change seen by the second look
   blocks the project, so the race needs a process that waits and then hits
-  a window of milliseconds; a full fix needs the Job Object or a restore
+  a window of milliseconds. Right before each write the restore checks that
+  the folder is still the real one under the project, and it opens the file
+  without following a link where the system allows that (not on Windows);
+  this narrows the window and does not close it. A full fix needs the Job Object or a restore
   that writes through folder handles opened without following links, which
   Node does not offer. Other files are not guarded: a build script
   or a test file a job changed can run later in your own tools. Use write

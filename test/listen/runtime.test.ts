@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseArgs } from '../../src/cli.js';
-import { broadWriters, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
-import { findCommand, machineName, nextDelay, shimTarget } from '../../src/listen/cli.js';
+import { otherWriters, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
+import { findCommand, machineName, nextDelay, shimTarget, trustedPaths } from '../../src/listen/cli.js';
 import { FolderLock, LockHeldError, STALE_MS } from '../../src/listen/lock.js';
 import { buildLaunch, claudeSettings, LaunchError, runProcess, type LaunchInput } from '../../src/listen/runner.js';
 import { emptyState, loadState, saveState, StateError, type WriteFs } from '../../src/listen/state.js';
@@ -178,18 +178,38 @@ describe('lock', () => {
 });
 
 describe('who may change trusted files', () => {
-  it('finds broad write access in a DACL', () => {
-    expect(broadWriters('D:PAI(A;OICI;FA;;;S-1-12-1-1)')).toEqual([]);
-    expect(broadWriters('D:AI(A;ID;FA;;;BA)(A;ID;0x1301bf;;;AU)(A;ID;0x1200a9;;;BU)')).toEqual(['AU']);
-    expect(broadWriters('D:(A;OICIIO;FA;;;WD)')).toEqual([]); // inherit only
-    expect(broadWriters('D:(D;;FA;;;WD)')).toEqual([]); // deny
-    expect(broadWriters('D:(A;;FR;;;WD)')).toEqual([]);
-    expect(broadWriters('D:(A;;ZZ;;;BU)')).toEqual(['BU']); // unknown right counts as write
+  it('finds every other writer in a DACL', () => {
+    const me = 'S-1-12-1-1';
+    expect(otherWriters('D:PAI(A;OICI;FA;;;S-1-12-1-1)(A;;FA;;;SY)(A;;FA;;;BA)', me)).toEqual([]);
+    expect(otherWriters('D:AI(A;ID;FA;;;BA)(A;ID;0x1301bf;;;AU)(A;ID;0x1200a9;;;BU)', me)).toEqual(['AU']);
+    expect(otherWriters('D:(A;OICIIO;FA;;;WD)', me)).toEqual([]); // inherit only
+    expect(otherWriters('D:(D;;FA;;;WD)', me)).toEqual([]); // deny
+    expect(otherWriters('D:(A;;FR;;;WD)', me)).toEqual([]);
+    expect(otherWriters('D:(A;;ZZ;;;BU)', me)).toEqual(['BU']); // unknown right counts as write
+    // One named account is "someone else" too, not only the broad groups.
+    expect(otherWriters('D:(A;;FA;;;S-1-5-21-1-2-3-1002)', me)).toEqual(['S-1-5-21-1-2-3-1002']);
+    // Object and conditional allow entries count.
+    expect(otherWriters('D:(XA;;FW;;;WD;(@User.Title=="x"))(OA;;FW;;;AU)', me)).toEqual(['WD', 'AU']);
+    // No access list at all is open to everyone.
+    expect(otherWriters('D:NO_ACCESS_CONTROL', me)).toHaveLength(1);
+    expect(otherWriters('', me)).toHaveLength(1);
+  });
+
+  it('trusts the folder of a provider command, and Node for a script', () => {
+    const paths = { dir: '/p', config: '/p/listen.json', state: '/p/none.json' } as never;
+    const config = { ...baseConfig(), providers: {
+      claude: { command: '/opt/a/claude', runner: 'native', env: [] },
+      codex: { command: '/opt/b/codex.js', runner: 'node', env: [] },
+    } } as never;
+    const { trusted } = trustedPaths(paths, config, '/usr/bin/node');
+    for (const p of ['/opt/a/claude', '/opt/a', '/opt/b/codex.js', '/opt/b', '/usr/bin/node', '/usr/bin']) {
+      expect(trusted, p).toContain(p);
+    }
   });
 
   it('checks mode bits and owner on POSIX', () => {
     const deps = (mode: number, uid = 501): AclDeps => ({
-      platform: 'darwin', sddl: () => '', stat: () => ({ mode, uid }), uid: () => 501,
+      platform: 'darwin', sddl: () => '', sid: () => '', stat: () => ({ mode, uid }), uid: () => 501,
     });
     expect(writableByOthers('/x', deps(0o100600))).toBeNull();
     expect(writableByOthers('/x', deps(0o100664))).toMatch(/group or other/);

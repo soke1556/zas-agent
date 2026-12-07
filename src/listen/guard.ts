@@ -7,8 +7,10 @@
 //
 // No link is ever followed: a link (or junction) on the way to a guarded path
 // is itself the guarded entry, so a restore never writes through it.
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, type Dirent } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import {
+  closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, type Dirent,
+} from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 
 /** Parts of a git folder that can make git run code or read another place:
  *  config (also per worktree), hooks, info (attributes, exclude), the link to a
@@ -259,6 +261,8 @@ export function restore(root: string, before: Snapshot): GuardReport {
   const changed = new Set<string>();
   const failed = new Set<string>();
   const now = new Map<string, Kind>();
+  let realRoot: string | null = null;
+  try { realRoot = realpathSync.native(root); } catch { failed.add('(project root)'); }
   // The fixed paths always get their own scan; a flooded tree fails only the deep one.
   scanFixedAll(root, now, (item) => { failed.add(`(fixed paths: ${item})`); });
   try { scanDeep(root, now); } catch { failed.add('(project tree)'); }
@@ -292,7 +296,16 @@ export function restore(root: string, before: Snapshot): GuardReport {
       }
       const last = kindOf(full);
       if (last !== null && last !== 'file') rmSync(full, { force: true, recursive: last === 'dir' });
-      writeFileSync(full, bytes);
+      // A process the job left behind can still swap a folder on the way for a
+      // link between the checks above and the write. So the folder must still
+      // be the real one under the project, and the file itself is opened
+      // without following a link where the system can do that. This narrows
+      // the gap; it does not close it (see docs/listen.md, limits).
+      if (realRoot === null || realpathSync.native(dirname(full)) !== join(realRoot, ...parts.slice(0, -1))) {
+        throw new GuardError(`the way to ${path} left the project`);
+      }
+      const fd = openSync(full, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0));
+      try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
     } catch { failed.add(path); }
   }
   return { changed: [...changed].sort(), failed: [...failed].sort() };

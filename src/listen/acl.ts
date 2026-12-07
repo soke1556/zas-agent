@@ -11,16 +11,19 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { systemTool } from './runner.js';
 
-/** SIDs that stand for "other people on this machine". */
-const BROAD_SIDS = new Set([
-  'WD', 'S-1-1-0', // Everyone
-  'AU', 'S-1-5-11', // Authenticated Users
-  'BU', 'S-1-5-32-545', // Users
-  'IU', 'S-1-5-4', // Interactive
-  'AN', 'S-1-5-7', // Anonymous
-  'BG', 'S-1-5-32-546', // Guests
-  'DU', // Domain Users (resolved only on a domain machine)
+/** SIDs that may write a trusted file besides the person: the system and its
+ *  administrators, who can do anything on this machine anyway. Every other
+ *  SID with a write right is "someone else", whether it is a broad group or
+ *  one named account. */
+const SYSTEM_SIDS = new Set([
+  'SY', 'S-1-5-18', // Local System
+  'BA', 'S-1-5-32-544', // Administrators
+  'LA', 'DA', 'EA', // the built-in, domain and enterprise administrators
+  'OW', 'S-1-3-4', // Owner Rights
+  'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', // TrustedInstaller
 ]);
+/** Allow entries: plain, object, and the two conditional forms. */
+const ALLOW_TYPES = new Set(['A', 'OA', 'XA', 'ZA']);
 
 const RIGHT_LETTERS: Record<string, number> = {
   GA: 0x10000000, GR: 0x80000000, GW: 0x40000000, GX: 0x20000000,
@@ -45,18 +48,22 @@ function rightsMask(rights: string): number | null {
   return mask;
 }
 
-/** The broad SIDs that an SDDL DACL lets write the object itself. A right this
- *  code cannot read counts as write: a check that guesses must guess safe. */
-export function broadWriters(sddl: string): string[] {
+/** Who, besides `me` and the system, an SDDL DACL lets write the object
+ *  itself. A right this code cannot read counts as write, and an object with
+ *  no access list is open to everyone: a check that guesses must guess safe. */
+export function otherWriters(sddl: string, me: string): string[] {
+  if (!/^D:/.test(sddl) || /NO_ACCESS_CONTROL/i.test(sddl)) return ['everyone (no access list)'];
+  const self = me.toUpperCase();
   const out = new Set<string>();
   for (const match of sddl.matchAll(/\(([^)]*)\)/g)) {
     const parts = match[1].split(';');
     if (parts.length < 6) continue;
     const [type, flags, rights] = parts;
-    const sid = parts[parts.length - 1].toUpperCase();
-    if (type !== 'A') continue;
+    // The sixth field; a conditional entry has its condition after it.
+    const sid = parts[5].toUpperCase();
+    if (!ALLOW_TYPES.has(type.toUpperCase())) continue;
     if (/IO/i.test(flags)) continue; // inherit only: not this object's own
-    if (!BROAD_SIDS.has(sid)) continue;
+    if (sid === self || SYSTEM_SIDS.has(sid)) continue;
     const mask = rightsMask(rights);
     if (mask === null || (mask & WRITE_MASK) !== 0) out.add(sid);
   }
@@ -67,6 +74,8 @@ export interface AclDeps {
   platform: NodeJS.Platform;
   /** The DACL in SDDL form (Windows). */
   sddl(path: string): string;
+  /** The SID of the account the listener runs as (Windows). */
+  sid(): string;
   /** Mode bits and owner (POSIX). */
   stat(path: string): { mode: number; uid: number };
   uid(): number;
@@ -86,9 +95,21 @@ function icaclsSddl(path: string): string {
   }
 }
 
+let ownSid: string | undefined;
+function currentSid(): string {
+  if (ownSid === undefined) {
+    const out = execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+    const sid = /"(S-1-[0-9-]+)"/.exec(out)?.[1];
+    if (!sid) throw new Error('no SID in whoami output');
+    ownSid = sid;
+  }
+  return ownSid;
+}
+
 export const realAclDeps: AclDeps = {
   platform: process.platform,
   sddl: icaclsSddl,
+  sid: currentSid,
   stat: (path) => { const s = statSync(path); return { mode: s.mode, uid: s.uid }; },
   uid: () => (typeof process.getuid === 'function' ? process.getuid() : -1),
 };
@@ -96,11 +117,10 @@ export const realAclDeps: AclDeps = {
 /** Why others may change this path, or null when only the person may. */
 export function writableByOthers(path: string, deps: AclDeps = realAclDeps): string | null {
   if (deps.platform === 'win32') {
-    let sddl: string;
-    try { sddl = deps.sddl(path); } catch (err) {
+    let sids: string[];
+    try { sids = otherWriters(deps.sddl(path), deps.sid()); } catch (err) {
       return `cannot read who may change ${path} (${(err as Error).message.slice(0, 80)})`;
     }
-    const sids = broadWriters(sddl);
     return sids.length > 0 ? `${path} may be changed by ${sids.join(', ')}` : null;
   }
   let st: { mode: number; uid: number };
