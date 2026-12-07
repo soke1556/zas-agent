@@ -117,7 +117,7 @@ const NUMBERS: Array<[keyof ListenConfig, number, number, number]> = [
   ['max_jobs_per_hour', 1, 600, 30],
 ];
 
-function isObject(v: unknown): v is Record<string, unknown> {
+export function isObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
@@ -295,8 +295,7 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     for (const p of scope.s.projects) {
       const project = projects[p];
       if (!project) { problems.push(`${scope.where} names project "${p}", which is not in projects`); continue; }
-      const writes = (project.claude && WRITE_MODES.has(project.claude.permission_mode))
-        || (project.codex && WRITE_MODES.has(project.codex.sandbox));
+      const writes = isWriteMode(project, 'claude') || isWriteMode(project, 'codex');
       if (writes && !scope.s.allow_write) {
         warnings.push(`${scope.where} may not use the write modes of project "${p}" (no allow_write); its jobs there are refused`);
       }

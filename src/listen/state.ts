@@ -7,6 +7,7 @@ import {
   closeSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
+import { isObject } from './config.js';
 import type { Op, Provider, ResultStatus } from './job.js';
 
 export const STATE_VERSION = 1;
@@ -101,10 +102,6 @@ export class StateError extends Error {}
 
 export function emptyState(now: number): ListenState {
   return { v: STATE_VERSION, cursor: now, floor: now, last_poll: 0, rows: {}, jobs: {}, conversations: {}, rates: {}, ignored: {}, outbox: [], blocked: {} };
-}
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
 /** The saved state, or null when there is none. A file that exists and does
