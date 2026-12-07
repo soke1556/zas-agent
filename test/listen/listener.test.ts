@@ -1,0 +1,338 @@
+import { describe, expect, it } from 'vitest';
+import type { ListenConfig } from '../../src/listen/config.js';
+import { Listener, type ListenerDeps } from '../../src/listen/listener.js';
+import type { LaunchSpec, RunOptions, RunOutcome } from '../../src/listen/runner.js';
+import { emptyState, type ListenState } from '../../src/listen/state.js';
+import { baseConfig, FakeZas, ISSUER, job, OTHER, row, sealed, T0 } from './helpers.js';
+
+interface Call { spec: LaunchSpec; prompt: string; options: RunOptions; finish(o: Partial<RunOutcome>): void }
+
+class Harness {
+  now = T0;
+  zas = new FakeZas();
+  calls: Call[] = [];
+  saved: string[] = [];
+  logs: Array<[string, Record<string, unknown>]> = [];
+  hash = 'h1';
+  realpaths = new Map<string, string>();
+  uuids = 0;
+  listener: Listener;
+  state: ListenState;
+
+  constructor(public config: ListenConfig = baseConfig(), state?: ListenState) {
+    this.state = state ?? emptyState(T0 - 1000);
+    for (const p of Object.values(config.projects)) this.realpaths.set(p.path, p.realPath);
+    this.listener = this.make();
+  }
+
+  make(): Listener {
+    const deps: ListenerDeps = {
+      config: this.config,
+      configHash: 'h1',
+      currentConfigHash: () => this.hash,
+      zas: this.zas,
+      state: this.state,
+      save: (s) => { this.saved.push(JSON.stringify(s)); },
+      now: () => this.now,
+      log: (event, fields = {}) => { this.logs.push([event, fields]); },
+      realpath: (p) => this.realpaths.get(p) ?? null,
+      run: (spec, prompt, options) => new Promise<RunOutcome>((resolve) => {
+        const call: Call = {
+          spec, prompt, options,
+          finish: (o) => resolve({ code: 0, timedOut: false, killed: false, overflow: false, stdout: '', stderrTail: '', ...o }),
+        };
+        this.calls.push(call);
+        options.onStart?.(1234);
+        options.signal?.addEventListener('abort', () => call.finish({ code: null, killed: true }));
+      }),
+      claudeFiles: { mcp: 'C:\\p\\mcp.json', settings: 'C:\\p\\settings.json' },
+      nodePath: 'C:\\node\\node.exe',
+      env: { PATH: 'C:\\bin', HOOK_SECRET: 's3cret', ZAS_TOKEN: 'x' },
+      uuid: () => `00000000-0000-4000-8000-${String(++this.uuids).padStart(12, '0')}`,
+    };
+    return new Listener(deps);
+  }
+
+  /** A crash: a new listener over the last saved state. */
+  restart(): void {
+    this.state = JSON.parse(this.saved[this.saved.length - 1]) as ListenState;
+    this.listener = this.make();
+    this.listener.recover();
+  }
+
+  send(j: ReturnType<typeof job>, over = {}, at = this.now): ReturnType<typeof row> {
+    const r = row(sealed(j, at), over, at);
+    this.zas.rows.push(r);
+    return r;
+  }
+
+  statuses(jobId?: string): string[] {
+    return this.zas.results().filter((r) => !jobId || r.job === jobId).map((r) => String(r.status));
+  }
+
+  async settle(): Promise<void> { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); }
+}
+
+const claudeDone = (text: string) => ({ code: 0, stdout: JSON.stringify({ type: 'result', is_error: false, result: text }) });
+const codexDone = (thread: string, text: string) => ({
+  code: 0,
+  stdout: [
+    JSON.stringify({ type: 'thread.started', thread_id: thread }),
+    JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }),
+    JSON.stringify({ type: 'turn.completed' }),
+  ].join('\n'),
+});
+
+describe('listener', () => {
+  it('runs a new Claude job and answers received, running, done', async () => {
+    const h = new Harness();
+    const j = job({ prompt: 'a "quoted" & | % ^ < > prompt\nwith lines' });
+    h.send(j);
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    const { spec, prompt } = h.calls[0];
+    expect(prompt).toBe(j.prompt);
+    expect(spec.args.join(' ')).not.toContain('quoted');
+    expect(spec.args).toEqual(expect.arrayContaining(['--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'plan', '--session-id']));
+    expect(spec.env.HOOK_SECRET).toBeUndefined();
+    expect(spec.env.ZAS_TOKEN).toBeUndefined();
+    expect(spec.env.ZAS_LISTEN_JOB).toBe(j.job);
+    h.calls[0].finish(claudeDone('hello'));
+    await h.settle();
+    await h.listener.flush();
+    expect(h.statuses(j.job)).toEqual(['received', 'running', 'done']);
+    expect(h.zas.results().at(-1)).toMatchObject({ result: 'hello', job: j.job });
+    expect(JSON.stringify(h.zas.results())).not.toContain('Say hello');
+  });
+
+  it('resumes the same Claude session for the same conversation', async () => {
+    const h = new Harness();
+    const first = job({ conversation: 'chat-1' });
+    h.send(first);
+    await h.listener.tick();
+    const session = h.calls[0].spec.args.at(-1);
+    h.calls[0].finish(claudeDone('my favourite colour is noted'));
+    await h.settle();
+    h.now += 60_000;
+    h.send(job({ op: 'resume', conversation: 'chat-1', prompt: 'what colour?' }));
+    await h.listener.tick();
+    expect(h.calls[1].spec.args.slice(-2)).toEqual(['--resume', session]);
+  });
+
+  it('keeps the Codex thread id from the first line and resumes it', async () => {
+    const h = new Harness();
+    const thread = '019a0000-0000-7000-8000-000000000001';
+    h.send(job({ provider: 'codex', conversation: 'cx' }));
+    await h.listener.tick();
+    expect(h.calls[0].spec.file).toBe('C:\\node\\node.exe');
+    expect(h.calls[0].spec.args).toEqual(['C:\\bin\\codex.js', 'exec', '--json', '--ignore-user-config', '--ignore-rules', '-s', 'read-only', '-']);
+    h.calls[0].options.onLine?.(JSON.stringify({ type: 'thread.started', thread_id: thread }));
+    h.calls[0].finish(codexDone(thread, 'ok'));
+    await h.settle();
+    h.send(job({ provider: 'codex', op: 'resume', conversation: 'cx' }));
+    await h.listener.tick();
+    expect(h.calls[1].spec.args.slice(1, 4)).toEqual(['exec', 'resume', thread]);
+  });
+
+  it('ignores a forged thread id', async () => {
+    const h = new Harness();
+    h.send(job({ provider: 'codex', conversation: 'cx' }));
+    await h.listener.tick();
+    h.calls[0].options.onLine?.(JSON.stringify({ type: 'thread.started', thread_id: '--dangerous' }));
+    h.calls[0].finish({ code: 0, stdout: '' });
+    await h.settle();
+    expect(h.state.conversations.cx.lost).toBe(true);
+    h.send(job({ provider: 'codex', op: 'resume', conversation: 'cx' }));
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.statuses().at(-1)).toBe('refused');
+  });
+
+  it('runs a job once across a restart and a redelivery of the same row', async () => {
+    const h = new Harness();
+    const j = job();
+    h.send(j);
+    await h.listener.tick();
+    h.calls[0].finish(claudeDone('one'));
+    await h.settle();
+    await h.listener.flush();
+    h.restart();
+    h.now += 30_000;
+    await h.listener.tick(); // the 2-minute overlap delivers the row again
+    expect(h.calls).toHaveLength(1);
+    expect(h.statuses(j.job).filter((s) => s === 'done')).toHaveLength(1);
+  });
+
+  it('reports a crash in launching or running as interrupted and never reruns', async () => {
+    for (const phase of ['launching', 'running'] as const) {
+      const h = new Harness();
+      const j = job();
+      h.send(j);
+      await h.listener.tick();
+      // The last save before or after the start: pick the one in this phase.
+      const snapshot = h.saved.find((s) => (JSON.parse(s) as ListenState).jobs[j.job]?.phase === phase)!;
+      h.saved.push(snapshot);
+      h.restart();
+      await h.listener.tick();
+      expect(h.calls).toHaveLength(1);
+      expect(h.state.jobs[j.job].phase).toBe('interrupted');
+      expect(h.statuses(j.job)).toContain('interrupted');
+    }
+  });
+
+  it('republishes a finished result after a crash without running again', async () => {
+    const h = new Harness();
+    const j = job();
+    h.send(j);
+    await h.listener.tick();
+    h.zas.failPost = true;
+    h.calls[0].finish(claudeDone('kept'));
+    await h.settle();
+    await h.listener.flush();
+    h.restart();
+    h.zas.failPost = false;
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.zas.results().filter((r) => r.status === 'done')).toHaveLength(1);
+  });
+
+  it('refuses at accept when the grant is revoked or missing', async () => {
+    const h = new Harness();
+    h.zas.grants.set(ISSUER, { status: 'revoked', send: true });
+    h.send(job());
+    h.zas.grants.set(OTHER, null);
+    h.send(job(), { agent: OTHER });
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.results().map((r) => r.reason)).toEqual(['grant_inactive', 'grant_inactive']);
+  });
+
+  it('kills a running job when the grant goes away', async () => {
+    const h = new Harness();
+    const j = job();
+    h.send(j);
+    await h.listener.tick();
+    h.zas.grants.set(ISSUER, { status: 'active', send: false });
+    await h.listener.tick();
+    await h.settle();
+    await h.listener.flush();
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'grant_inactive', job: j.job });
+  });
+
+  it('refuses before launch when the config file changed or the project moved', async () => {
+    const h = new Harness(baseConfig({ max_concurrent: 1 }));
+    h.send(job());
+    h.send(job());
+    await h.listener.tick();
+    h.hash = 'h2';
+    h.calls[0].finish(claudeDone('x'));
+    await h.settle();
+    await h.listener.tick();
+    expect(h.zas.results().at(-1)).toMatchObject({ reason: 'config_changed' });
+
+    const h2 = new Harness();
+    h2.realpaths.set('C:\\work\\demo', 'D:\\elsewhere');
+    h2.send(job());
+    await h2.listener.tick();
+    expect(h2.zas.results().at(-1)).toMatchObject({ reason: 'project_moved' });
+  });
+
+  it('keeps one run per conversation, a concurrency cap, and a busy limit', async () => {
+    const h = new Harness(baseConfig({ max_concurrent: 1 }));
+    const a = job({ conversation: 'c' });
+    h.send(a);
+    await h.listener.tick();
+    for (let i = 0; i < 4; i += 1) h.send(job({ op: 'resume', conversation: 'c' }));
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    const reasons = h.zas.results().filter((r) => r.status === 'refused').map((r) => r.reason);
+    expect(reasons).toEqual(['busy']);
+    const queued = h.zas.results().filter((r) => r.status === 'received' && r.queued);
+    expect(queued).toHaveLength(3);
+  });
+
+  it('reports permission denials and timeouts', async () => {
+    const h = new Harness();
+    h.send(job());
+    h.send(job());
+    await h.listener.tick();
+    h.calls[0].finish({ code: 1, stdout: JSON.stringify({ type: 'result', is_error: true, result: '', permission_denials: [{ tool_name: 'Bash' }] }) });
+    h.calls[1].finish({ code: null, timedOut: true });
+    await h.settle();
+    await h.listener.flush();
+    const ends = h.zas.results().filter((r) => r.status === 'failed');
+    expect(ends.map((r) => r.reason).sort()).toEqual(['permission_denied', 'timeout']);
+    expect(ends.find((r) => r.reason === 'permission_denied')?.denied).toEqual(['Bash']);
+  });
+
+  it('pauses launches while a channel check fails', async () => {
+    const h = new Harness();
+    h.zas.channelProblems = ['the inbox channel has other members'];
+    h.send(job());
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(0);
+    expect(h.state.jobs[Object.keys(h.state.jobs)[0]].phase).toBe('received');
+  });
+
+  it('caps jobs per issuer per hour and says so once', async () => {
+    const h = new Harness(baseConfig({ max_jobs_per_hour: 2, max_concurrent: 8 }));
+    for (let i = 0; i < 5; i += 1) h.send(job());
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(2);
+    expect(h.zas.results().filter((r) => r.reason === 'rate_limited')).toHaveLength(1);
+  });
+
+  it('never answers a row from outside the trusted set, and ignores its own notes', async () => {
+    const h = new Harness();
+    h.send(job(), { agent: 'stranger-agent' });
+    h.send(job(), { agent: 'listener-agent-01' });
+    h.send(job(), { sender: 'not-the-owner' });
+    h.send(job(), { foreign: ['pedido_id'] });
+    await h.listener.tick();
+    expect(h.zas.posted).toHaveLength(0);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('stays silent for another machine', async () => {
+    const h = new Harness();
+    h.send(job({ machine: 'mac' }));
+    await h.listener.tick();
+    expect(h.zas.posted).toHaveLength(0);
+  });
+
+  it('does not run rows from before its first start', async () => {
+    const state = emptyState(T0);
+    const h = new Harness(baseConfig(), state);
+    h.send(job(), {}, T0 - 60_000);
+    h.now = T0 + 1000;
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('records a delivery gap and posts a note for a long one', async () => {
+    const h = new Harness();
+    await h.listener.tick();
+    h.now += 25 * 60 * 60 * 1000;
+    await h.listener.tick();
+    expect(h.state.last_gap).toBeDefined();
+    expect(h.statuses()).toContain('gap');
+  });
+
+  it('pages past 50 rows in one poll', async () => {
+    const h = new Harness(baseConfig({ max_jobs_per_hour: 600, max_concurrent: 8 }));
+    for (let i = 0; i < 120; i += 1) h.send(job({ machine: 'mac' }), {}, T0 + i);
+    h.now = T0 + 1000;
+    await h.listener.tick();
+    expect(Object.keys(h.state.rows)).toHaveLength(120);
+  });
+
+  it('stop interrupts running jobs', async () => {
+    const h = new Harness();
+    const j = job();
+    h.send(j);
+    await h.listener.tick();
+    await h.listener.stop();
+    await h.listener.flush();
+    expect(h.statuses(j.job).at(-1)).toBe('interrupted');
+  });
+});

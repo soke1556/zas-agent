@@ -1,0 +1,444 @@
+// The loop: read new inbox rows, decide, run, answer. Every effect outside the
+// process (a launch, a note) is preceded by a saved state that says it may
+// have happened, so a crash at any point leads to "not run again", never to
+// "run twice".
+import type { ListenConfig } from './config.js';
+import { PAGE_SIZE, type ListenZas, type PagedRow } from './inbox.js';
+import { clip, jobEcho, resultText, type Job, type ResultBody, type ResultStatus } from './job.js';
+import {
+  buildLaunch, LaunchError, parseClaudeOutput, parseCodexOutput, codexThreadId,
+  type LaunchSpec, type RunOptions, type RunOutcome,
+} from './runner.js';
+import { OPEN_PHASES, prune, type JobRecord, type ListenState } from './state.js';
+import {
+  assessJob, assessRow, countRate, grantLive, HOUR_MS, OWNER_ISSUER, unmodified, type Issuer,
+} from './trust.js';
+
+export const OVERLAP_MS = 2 * 60 * 1000;
+export const MAX_PAGES = 10;
+export const CHANNEL_CHECK_MS = 10 * 60 * 1000;
+export const GAP_NOTE_MS = 24 * 60 * 60 * 1000;
+export const MAX_WAITING_PER_CONVERSATION = 3;
+
+export type LogFields = Record<string, string | number | boolean | undefined>;
+
+export interface ListenerDeps {
+  config: ListenConfig;
+  configHash: string;
+  /** The hash of the config file now, or null when it cannot be read. */
+  currentConfigHash(): string | null;
+  zas: ListenZas;
+  state: ListenState;
+  save(state: ListenState): void;
+  now(): number;
+  log(event: string, fields?: LogFields): void;
+  realpath(path: string): string | null;
+  run(spec: LaunchSpec, prompt: string, options: RunOptions): Promise<RunOutcome>;
+  claudeFiles: { mcp: string; settings: string };
+  nodePath: string;
+  env: NodeJS.ProcessEnv;
+  uuid(): string;
+  webhook?(payload: Record<string, unknown>): Promise<string>;
+}
+
+type AbortReason = 'stop' | 'grant';
+
+interface Running {
+  abort: AbortController;
+  reason?: AbortReason;
+  issuer: string;
+  conversation: string;
+  done: Promise<void>;
+}
+
+export class Listener {
+  private readonly running = new Map<string, Running>();
+  private lastChannelCheck = 0;
+  private channelProblems: string[] = [];
+  backlog = false;
+
+  constructor(private readonly deps: ListenerDeps) {}
+
+  get state(): ListenState { return this.deps.state; }
+  get paused(): string[] { return this.channelProblems; }
+  get runningJobs(): string[] { return [...this.running.keys()]; }
+
+  private save(): void { this.deps.save(this.deps.state); }
+
+  private iso(ms = this.deps.now()): string { return new Date(ms).toISOString(); }
+
+  private body(status: ResultStatus, extra: Partial<ResultBody>): ResultBody {
+    return {
+      zas_job_result: 1,
+      status,
+      at: this.iso(),
+      listener: this.deps.zas.selfUid,
+      machine: this.deps.config.machine,
+      ...extra,
+    };
+  }
+
+  private queueNote(key: string, body: ResultBody, webhook = false): void {
+    const text = resultText(body);
+    this.state.outbox.push({
+      key,
+      text,
+      status: body.status,
+      tries: 0,
+      ...(webhook && body.job ? {
+        webhook: {
+          job: body.job, workflow: body.workflow, conversation: body.conversation,
+          machine: body.machine, provider: body.provider, status: body.status, at: body.at,
+        },
+      } : {}),
+    });
+  }
+
+  private finish(id: string, record: JobRecord, status: 'done' | 'failed' | 'refused' | 'interrupted', extra: Partial<ResultBody>, job?: Partial<ResultBody>): void {
+    record.phase = status;
+    record.at = this.deps.now();
+    delete record.prompt;
+    const echo = job ?? {
+      job: id, workflow: record.workflow, provider: record.provider, project: record.project,
+      conversation: record.conversation,
+    };
+    this.queueNote(`${status}:${id}`, this.body(status, { ...echo, ...extra }), true);
+  }
+
+  /** On start: a job that may have run is reported and never run again. */
+  recover(): void {
+    for (const [id, record] of Object.entries(this.state.jobs)) {
+      if (record.phase !== 'launching' && record.phase !== 'running') continue;
+      const conversation = this.state.conversations[record.conversation];
+      if (conversation && record.provider === 'codex' && !conversation.session) conversation.lost = true;
+      this.deps.log('recovered_interrupted', { job: id, phase: record.phase });
+      this.finish(id, record, 'interrupted', {});
+    }
+    this.save();
+  }
+
+  async tick(): Promise<void> {
+    const now = this.deps.now();
+    this.noteGap(now);
+    if (now - this.lastChannelCheck >= CHANNEL_CHECK_MS) {
+      this.channelProblems = await this.deps.zas.checkChannels();
+      this.lastChannelCheck = now;
+      for (const problem of this.channelProblems) this.deps.log('channel_problem', { problem });
+    }
+    await this.poll();
+    this.state.last_poll = this.deps.now();
+    await this.watchGrants();
+    await this.dispatch();
+    await this.flush();
+    prune(this.state, this.deps.now());
+    this.save();
+  }
+
+  private noteGap(now: number): void {
+    const last = this.state.last_poll;
+    if (!last) return;
+    const limit = 2 * this.deps.config.poll_seconds * 1000 + 60_000;
+    if (now - last <= limit) return;
+    this.state.last_gap = { from: last, to: now };
+    this.deps.log('delivery_gap', { from: this.iso(last), to: this.iso(now) });
+    if (now - last > GAP_NOTE_MS) {
+      this.queueNote(`gap:${last}`, this.body('gap', { gap_from: this.iso(last), gap_to: this.iso(now) }));
+    }
+  }
+
+  private async poll(): Promise<void> {
+    const from = Math.max(this.state.cursor - OVERLAP_MS, this.state.floor);
+    let after: PagedRow | undefined;
+    let pages = 0;
+    this.backlog = false;
+    for (; pages < MAX_PAGES; pages += 1) {
+      const rows = await this.deps.zas.fetchPage(from, after);
+      for (const row of rows) {
+        if (this.state.rows[row.id] === undefined) await this.processRow(row);
+        if (row.createdAt !== null && row.createdAt > this.state.cursor) this.state.cursor = row.createdAt;
+      }
+      if (rows.length === 0) break;
+      after = rows[rows.length - 1];
+      if (rows.length < PAGE_SIZE) break;
+    }
+    if (pages >= MAX_PAGES) {
+      this.backlog = true;
+      this.deps.log('backlog');
+    }
+  }
+
+  private ignore(row: PagedRow, reason: string): void {
+    this.state.ignored[reason] = (this.state.ignored[reason] ?? 0) + 1;
+    this.deps.log('ignored', { row: row.id, reason });
+  }
+
+  private refuseRow(row: PagedRow, reason: string): void {
+    this.deps.log('refused', { row: row.id, reason });
+    this.queueNote(`refused:row:${row.id}`, this.body('refused', { row: row.id, reason }));
+  }
+
+  private refuseJob(row: PagedRow, issuer: Issuer, job: Job, reason: string): void {
+    this.deps.log('refused', { row: row.id, job: job.job, reason });
+    const record: JobRecord = {
+      phase: 'refused', row: row.id, op: job.op, issuer: issuer.id, conversation: job.conversation,
+      workflow: job.workflow, provider: job.provider, project: job.project, at: this.deps.now(),
+    };
+    this.state.jobs[job.job] = record;
+    this.finish(job.job, record, 'refused', { reason }, jobEcho(job));
+  }
+
+  private async issuerGrantLive(issuer: string): Promise<boolean> {
+    if (issuer === OWNER_ISSUER) return true;
+    try {
+      return grantLive(await this.deps.zas.grant(issuer));
+    } catch (err) {
+      this.deps.log('grant_read_failed', { issuer, error: (err as Error).message.slice(0, 120) });
+      return false;
+    }
+  }
+
+  private async processRow(row: PagedRow): Promise<void> {
+    const now = this.deps.now();
+    this.state.rows[row.id] = now;
+    const verdict = assessRow(row, this.deps.config, this.deps.zas.ownerUid, this.deps.zas.selfUid);
+    if (verdict.kind === 'ignore') { this.ignore(row, verdict.reason); return; }
+    const issuer = verdict.issuer;
+    const rate = countRate(this.state, issuer.id, this.deps.config.max_jobs_per_hour, now);
+    if (!rate.allowed) {
+      this.deps.log('rate_limited', { row: row.id, issuer: issuer.id });
+      if (rate.notify) {
+        const hour = now - (now % HOUR_MS);
+        this.queueNote(`rate:${issuer.id}:${hour}`, this.body('refused', { row: row.id, reason: 'rate_limited' }));
+      }
+      return;
+    }
+    if (!unmodified(row)) { this.refuseRow(row, 'edited'); return; }
+    const manifest = this.deps.zas.open(row);
+    if (!manifest) { this.refuseRow(row, 'bad_job'); return; }
+    const outcome = assessJob(manifest, issuer, this.deps.config, this.state, now);
+    if (outcome.kind === 'silent') {
+      this.deps.log('skipped', { row: row.id, reason: outcome.reason, job: outcome.job?.job });
+      return;
+    }
+    if (outcome.kind === 'refuse') {
+      if (outcome.job) this.refuseJob(row, issuer, outcome.job, outcome.reason);
+      else this.refuseRow(row, outcome.reason);
+      return;
+    }
+    const job = outcome.job;
+    if (!(await this.issuerGrantLive(issuer.id))) { this.refuseJob(row, issuer, job, 'grant_inactive'); return; }
+    const waiting = Object.values(this.state.jobs)
+      .filter((j) => j.conversation === job.conversation && j.phase === 'received').length;
+    if (waiting >= MAX_WAITING_PER_CONVERSATION) { this.refuseJob(row, issuer, job, 'busy'); return; }
+
+    if (job.op === 'new') {
+      this.state.conversations[job.conversation] = {
+        provider: job.provider,
+        project: job.project,
+        issuer: issuer.id,
+        ...(job.provider === 'claude' ? { session: this.deps.uuid() } : {}),
+        created: now,
+        last: now,
+      };
+    }
+    this.state.jobs[job.job] = {
+      phase: 'received', row: row.id, op: job.op, issuer: issuer.id, conversation: job.conversation,
+      workflow: job.workflow, provider: job.provider, project: job.project, at: now,
+      prompt: job.prompt, deadline: outcome.deadline,
+    };
+    const busy = this.running.size >= this.deps.config.max_concurrent
+      || [...this.running.values()].some((r) => r.conversation === job.conversation)
+      || waiting > 0;
+    this.deps.log('received', { row: row.id, job: job.job, issuer: issuer.id, queued: busy });
+    this.queueNote(`received:${job.job}`, this.body('received', { ...jobEcho(job), ...(busy ? { queued: true } : {}) }));
+    this.save();
+  }
+
+  private async watchGrants(): Promise<void> {
+    const checked = new Map<string, boolean>();
+    for (const [id, run] of this.running) {
+      if (run.issuer === OWNER_ISSUER || run.reason) continue;
+      if (!checked.has(run.issuer)) checked.set(run.issuer, await this.issuerGrantLive(run.issuer));
+      if (!checked.get(run.issuer)) {
+        this.deps.log('grant_lost_during_run', { job: id });
+        run.reason = 'grant';
+        run.abort.abort();
+      }
+    }
+  }
+
+  private async dispatch(): Promise<void> {
+    const waiting = Object.entries(this.state.jobs)
+      .filter(([, j]) => j.phase === 'received')
+      .sort((a, b) => a[1].at - b[1].at);
+    for (const [id, record] of waiting) {
+      if (this.running.size >= this.deps.config.max_concurrent) break;
+      if ([...this.running.values()].some((r) => r.conversation === record.conversation)) continue;
+      const now = this.deps.now();
+      if (record.deadline === undefined || now >= record.deadline || record.prompt === undefined) {
+        this.finish(id, record, 'refused', { reason: 'expired' });
+        continue;
+      }
+      if (this.channelProblems.length > 0) break;
+      if (this.deps.currentConfigHash() !== this.deps.configHash) {
+        this.finish(id, record, 'refused', { reason: 'config_changed' });
+        continue;
+      }
+      if (!(await this.issuerGrantLive(record.issuer))) {
+        this.finish(id, record, 'refused', { reason: 'grant_inactive' });
+        continue;
+      }
+      const project = this.deps.config.projects[record.project];
+      if (!project || this.deps.realpath(project.path) !== project.realPath) {
+        this.finish(id, record, 'refused', { reason: 'project_moved' });
+        continue;
+      }
+      this.launch(id, record);
+    }
+    this.save();
+  }
+
+  private launch(id: string, record: JobRecord): void {
+    const { config } = this.deps;
+    const conversation = this.state.conversations[record.conversation];
+    const project = config.projects[record.project];
+    const providerConfig = config.providers[record.provider];
+    const prompt = record.prompt!;
+    if (!conversation || !project || !providerConfig) {
+      this.finish(id, record, 'refused', { reason: 'unknown_conversation' });
+      return;
+    }
+    let spec: LaunchSpec;
+    try {
+      spec = buildLaunch({
+        provider: record.provider,
+        op: record.op,
+        providerConfig,
+        project,
+        cwd: project.realPath,
+        session: conversation.session,
+        claudeFiles: this.deps.claudeFiles,
+        jobId: id,
+        sourceEnv: this.deps.env,
+        secretEnv: config.webhook?.secret_env,
+        nodePath: this.deps.nodePath,
+      });
+    } catch (err) {
+      if (!(err instanceof LaunchError)) throw err;
+      this.deps.log('launch_refused', { job: id, error: err.message });
+      if (record.op === 'new') delete this.state.conversations[record.conversation];
+      this.finish(id, record, 'failed', { reason: 'launch_failed' });
+      return;
+    }
+    record.phase = 'launching';
+    delete record.prompt;
+    conversation.last = this.deps.now();
+    // The one save that keeps a job from running twice: it must be on disk
+    // before the process exists.
+    this.save();
+
+    const abort = new AbortController();
+    let threadSeen = record.provider === 'claude' || record.op === 'resume';
+    const entry: Running = {
+      abort, issuer: record.issuer, conversation: record.conversation, done: Promise.resolve(),
+    };
+    this.running.set(id, entry);
+    this.deps.log('launching', { job: id });
+    entry.done = this.deps.run(spec, prompt, {
+      timeoutMs: config.job_timeout_minutes * 60_000,
+      signal: abort.signal,
+      onStart: () => {
+        record.phase = 'running';
+        this.queueNote(`running:${id}`, this.body('running', this.echo(id, record)));
+        this.save();
+      },
+      onLine: record.provider === 'codex' && record.op === 'new' ? (line) => {
+        if (threadSeen) return;
+        threadSeen = true;
+        const thread = codexThreadId(line);
+        if (thread) {
+          conversation.session = thread;
+          this.save();
+        }
+      } : undefined,
+    }).then((outcome) => this.ended(id, record, outcome, entry.reason));
+  }
+
+  private echo(id: string, record: JobRecord): Partial<ResultBody> {
+    return {
+      job: id, workflow: record.workflow, provider: record.provider, project: record.project,
+      conversation: record.conversation,
+    };
+  }
+
+  private ended(id: string, record: JobRecord, outcome: RunOutcome, reason: AbortReason | undefined): void {
+    this.running.delete(id);
+    const conversation = this.state.conversations[record.conversation];
+    if (conversation) conversation.last = this.deps.now();
+    if (record.provider === 'codex' && record.op === 'new' && conversation && !conversation.session) {
+      conversation.lost = true;
+    }
+    const exit = outcome.code ?? undefined;
+    this.deps.log('ended', { job: id, code: outcome.code ?? -1, timed_out: outcome.timedOut, reason });
+    if (reason === 'stop') this.finish(id, record, 'interrupted', {});
+    else if (reason === 'grant') this.finish(id, record, 'failed', { reason: 'grant_inactive' });
+    else if (outcome.spawnError) {
+      if (record.op === 'new') delete this.state.conversations[record.conversation];
+      this.finish(id, record, 'failed', { reason: 'launch_failed' });
+    } else if (outcome.timedOut) this.finish(id, record, 'failed', { reason: 'timeout' });
+    else if (outcome.overflow) this.finish(id, record, 'failed', { reason: 'cli_error' });
+    else {
+      const parsed = record.provider === 'claude' ? parseClaudeOutput(outcome.stdout) : parseCodexOutput(outcome.stdout);
+      if (parsed && parsed.ok && outcome.code === 0) {
+        const cut = clip(parsed.text, this.deps.config.max_result_chars);
+        this.finish(id, record, 'done', { result: cut.text, ...(cut.truncated ? { truncated: true } : {}) });
+      } else if (parsed && parsed.denied.length > 0) {
+        this.finish(id, record, 'failed', { reason: 'permission_denied', denied: parsed.denied, ...(exit !== undefined ? { exit_code: exit } : {}) });
+      } else {
+        this.finish(id, record, 'failed', { reason: 'cli_error', ...(exit !== undefined ? { exit_code: exit } : {}) });
+      }
+    }
+    this.save();
+  }
+
+  /** Sends what waits, in order. The first failure stops the run, so notes
+   *  never arrive out of order; the next tick tries again. */
+  async flush(): Promise<void> {
+    while (this.state.outbox.length > 0) {
+      const entry = this.state.outbox[0];
+      let linkId: string;
+      try {
+        linkId = await this.deps.zas.post(entry.text);
+      } catch (err) {
+        entry.tries += 1;
+        this.deps.log('note_failed', { key: entry.key, tries: entry.tries, error: (err as Error).message.slice(0, 120) });
+        this.save();
+        return;
+      }
+      this.state.outbox.shift();
+      this.save();
+      this.deps.log('note_sent', { key: entry.key, status: entry.status });
+      if (entry.webhook && this.deps.webhook) {
+        const result = await this.deps.webhook({ ...entry.webhook, result_item_id: linkId }).catch(() => 'failed_error');
+        this.deps.log('webhook', { key: entry.key, result });
+      }
+    }
+  }
+
+  /** Stops every run. Their jobs end as `interrupted`. */
+  async stop(): Promise<void> {
+    const waits: Promise<void>[] = [];
+    for (const run of this.running.values()) {
+      run.reason = 'stop';
+      run.abort.abort();
+      waits.push(run.done);
+    }
+    await Promise.allSettled(waits);
+    this.save();
+  }
+
+  /** Whether any job is still open (for status). */
+  openJobs(): Array<[string, JobRecord]> {
+    return Object.entries(this.state.jobs).filter(([, j]) => OPEN_PHASES.has(j.phase));
+  }
+}
