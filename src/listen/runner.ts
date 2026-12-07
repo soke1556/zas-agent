@@ -228,7 +228,14 @@ export function runProcess(spec: LaunchSpec, prompt: string, options: RunOptions
     child.stderr?.on('data', (chunk: string) => {
       stderrTail = (stderrTail + chunk).slice(-STDERR_KEEP);
     });
-    child.on('close', (code) => finish({ code }));
+    child.on('close', (code) => {
+      // On macOS and Linux the job had its own process group: end whatever
+      // it left running, so nothing outlives the job and changes files later.
+      if (process.platform !== 'win32' && child.pid !== undefined && !options.spawn) {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+      }
+      finish({ code });
+    });
     child.stdin?.on('error', () => { /* the child closed stdin early; its exit code says why */ });
     child.stdin?.end(prompt, 'utf8');
   });

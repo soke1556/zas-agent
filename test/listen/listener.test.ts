@@ -20,6 +20,7 @@ class Harness {
   snapshots: string[] = [];
   restores: string[] = [];
   guardReport: GuardReport = { changed: [], failed: [] };
+  lateReport: GuardReport = { changed: [], failed: [] };
   guardFails = false;
   listener: Listener;
   state: ListenState;
@@ -56,8 +57,13 @@ class Harness {
           this.snapshots.push(root);
           return new Map();
         },
-        restore: (root) => { this.restores.push(root); return this.guardReport; },
+        restore: (root) => {
+          this.restores.push(root);
+          // The second look finds what a late process changed.
+          return this.restores.length % 2 === 0 ? this.lateReport : this.guardReport;
+        },
       },
+      delay: async () => {},
       claudeFiles: { mcp: 'C:\\p\\mcp.json', settings: 'C:\\p\\settings.json' },
       nodePath: 'C:\\node\\node.exe',
       env: { PATH: 'C:\\bin', HOOK_SECRET: 's3cret', ZAS_TOKEN: 'x' },
@@ -160,7 +166,7 @@ describe('listener', () => {
     h.calls[0].finish(codexDone('019a0000-0000-7000-8000-000000000009', 'did it'));
     await h.settle();
     await h.listener.flush();
-    expect(h.restores).toEqual(['C:\\work\\rw']);
+    expect(h.restores).toEqual(['C:\\work\\rw', 'C:\\work\\rw']);
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guarded_files_changed', guarded: ['.git/hooks/pre-commit'] });
     expect(JSON.stringify(h.zas.results())).not.toContain('did it');
   });
@@ -175,8 +181,22 @@ describe('listener', () => {
     h.calls[0].finish(claudeDone('edited'));
     await h.settle();
     await h.listener.flush();
-    expect(h.restores).toEqual(['C:\\work\\rw']);
+    expect(h.restores).toEqual(['C:\\work\\rw', 'C:\\work\\rw']);
     expect(h.zas.results().at(-1)).toMatchObject({ status: 'done', result: 'edited' });
+  });
+
+  it('fails a write job when a late process changes a guarded file', async () => {
+    const config = baseConfig();
+    config.issuers[0].allow_write = true;
+    const h = new Harness(config);
+    h.lateReport = { changed: ['AGENTS.md'], failed: [] };
+    h.send(job({ project: 'rw' }));
+    await h.listener.tick();
+    h.calls[0].finish(claudeDone('edited'));
+    await h.settle();
+    await h.listener.flush();
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'guarded_files_changed', guarded: ['AGENTS.md'] });
+    expect(h.logs.some(([e]) => e === 'guard_late_change')).toBe(true);
   });
 
   it('refuses a write job when the snapshot fails, and never launches it', async () => {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -65,6 +65,48 @@ describe('guard', () => {
     const report = restore(r, snap);
     expect(report.failed).toEqual([]);
     expect(readFileSync(join(r, 'AGENTS.md'), 'utf8')).toBe('rules');
+  });
+
+  it('removes a link put where .git was and never writes through it', () => {
+    const r = project();
+    const snap = snapshot(r);
+    const outside = mkdtempSync(join(tmpdir(), 'zas-guard-out-'));
+    try {
+      writeFileSync(join(outside, 'config'), 'outside');
+      rmSync(join(r, '.git'), { recursive: true });
+      symlinkSync(outside, join(r, '.git'), 'junction');
+      const report = restore(r, snap);
+      expect(report.failed).toEqual([]);
+      expect(report.changed).toContain('.git');
+      expect(readFileSync(join(outside, 'config'), 'utf8')).toBe('outside');
+      expect(lstatSync(join(r, '.git')).isDirectory()).toBe(true);
+      expect(readFileSync(join(r, '.git', 'config'), 'utf8')).toBe('[core]\n');
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  });
+
+  it('refuses a project whose .git is a link', () => {
+    const r = project();
+    const outside = mkdtempSync(join(tmpdir(), 'zas-guard-out-'));
+    try {
+      rmSync(join(r, '.git'), { recursive: true });
+      symlinkSync(outside, join(r, '.git'), 'junction');
+      expect(() => snapshot(r)).toThrow(GuardError);
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  });
+
+  it('guards nested repositories and a root .git file', () => {
+    const r = project();
+    mkdirSync(join(r, 'vendor', 'lib', '.git', 'hooks'), { recursive: true });
+    writeFileSync(join(r, 'vendor', 'lib', '.git', 'config'), 'sub');
+    const snap = snapshot(r);
+    expect(snap.has('vendor/lib/.git/config')).toBe(true);
+    writeFileSync(join(r, 'vendor', 'lib', '.git', 'hooks', 'post-checkout'), 'evil');
+    mkdirSync(join(r, 'other'));
+    writeFileSync(join(r, 'other', '.git'), 'gitdir: C:/elsewhere');
+    writeFileSync(join(r, '.gitattributes'), '* filter=evil');
+    const report = restore(r, snap);
+    expect(report.changed).toEqual(['.gitattributes', 'other/.git', 'vendor/lib/.git/hooks/post-checkout']);
+    expect(existsSync(join(r, 'other', '.git'))).toBe(false);
   });
 
   it('refuses a guarded file that is too large', () => {

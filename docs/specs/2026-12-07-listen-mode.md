@@ -360,16 +360,28 @@ Rules checked at start (the listener does not start if one fails):
 - **Guarded files.** A job in a write mode (`acceptEdits` or
   `workspace-write`) runs between a snapshot and a restore of the guarded
   files: `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
-  `.git/config`, everything under `.claude`, `.codex`, `.agents`,
-  `.git/hooks`, `.vscode`, `.idea` and `.husky`, and any `CLAUDE.md`,
-  `CLAUDE.local.md` or `AGENTS.md` in a subfolder (`.git` and
-  `node_modules` are not walked). The deny rules above cover Claude Code
-  only; Codex has no such rule, and a rule is not a check. Before launch the
+  `.gitmodules`, `.gitattributes`, `.git/config`, `.git` itself when it is
+  not a folder, everything under `.claude`, `.codex`, `.agents`,
+  `.git/hooks`, `.vscode`, `.idea` and `.husky`; and in any subfolder,
+  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.gitmodules`,
+  `.gitattributes`, and a nested `.git` (its `config` and `hooks`, or the
+  `.git` file or link itself). The deep walk does not enter `.git` or
+  `node_modules`. The deny rules above cover Claude Code only; Codex has no
+  such rule, and a rule is not a check. No link is followed: a link or
+  junction on the way to a guarded path is itself the guarded entry, and a
+  restore removes it and never writes through it. Before launch the
   listener reads these files. If one is a link or not a plain file, is over
-  1 MiB, or they are over 2 000 files or 8 MiB together, or the walk passes
-  50 000 entries, the job is not launched and ends as `failed: guard_failed`.
-  After the process ends (for any reason), the listener puts back each
-  changed or removed file and removes each new one. If it changed anything,
+  1 MiB, or they are over 2 000 files or 8 MiB together, or a walk passes its
+  budget (10 000 entries for the fixed paths, 50 000 for the project tree),
+  the job is not launched and ends as `failed: guard_failed`. After the
+  process ends (for any reason), the listener puts back each changed or
+  removed file and removes each new one; the fixed paths are scanned apart
+  from the project tree, so flooding the tree cannot hide a change to them.
+  It looks again 5 seconds later, because a process the job left behind can
+  still change files; the project stays held until then. On macOS and Linux
+  the listener also kills the job's process group when the CLI exits. On
+  Windows nothing ties a detached grandchild to the job (no Job Object), so a
+  change after the second look is not caught (R7). If it changed anything,
   the job ends as `failed: guarded_files_changed`, with the paths in
   `guarded` (at most 20) and any it could not put back in `not_restored`.
   The answer is not sent, because it can rest on the changed files. A job
@@ -504,7 +516,10 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
   `workspace-write` can change project files that later run in the person's
   own tools (build scripts, test files). The guarded files in section 8
   (agent instructions, agent and editor settings, git hooks) are put back
-  after every write job, for both CLIs. Other files are not: a build script
+  after every write job, for both CLIs, and checked again 5 seconds later.
+  On Windows a process the job starts and detaches can outlive both checks;
+  the upstream fix is a Windows Job Object that ends the whole tree with the
+  CLI. Other files are not guarded: a build script
   or a test file a job changed can run later in your own tools. Use write
   modes only for projects you review before you run them.
 - **R8. Interrupted output.** After a crash in `running`, a Claude Code
