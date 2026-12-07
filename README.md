@@ -492,7 +492,7 @@ you list can start a job, each only in the projects and modes you allow.
 Full-access modes are refused. See [docs/listen.md](https://github.com/soke1556/zas-agent/blob/main/docs/listen.md).
 
 ```
-zas-agent listen init|check|status|stop [--profile <name>]
+zas-agent listen init|check|status|stop|unblock [--profile <name>]
 zas-agent listen [--profile <name>]
 ```
 

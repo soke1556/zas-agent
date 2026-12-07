@@ -360,12 +360,16 @@ Rules checked at start (the listener does not start if one fails):
 - **Guarded files.** A job in a write mode (`acceptEdits` or
   `workspace-write`) runs between a snapshot and a restore of the guarded
   files: `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
-  `.gitmodules`, `.gitattributes`, `.git/config`, `.git` itself when it is
-  not a folder, everything under `.claude`, `.codex`, `.agents`,
-  `.git/hooks`, `.vscode`, `.idea` and `.husky`; and in any subfolder,
+  `.gitmodules`, `.gitattributes`, `.git` itself when it is not a folder,
+  the git parts that can make git run code or read another place
+  (`.git/config`, `.git/config.worktree`, `.git/commondir`,
+  `.git/objects/info/alternates`, and everything under `.git/hooks`,
+  `.git/info` and `.git/worktrees`), everything under `.claude`, `.codex`,
+  `.agents`, `.vscode`, `.idea` and `.husky`; and in any subfolder,
   `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.gitmodules`,
-  `.gitattributes`, and a nested `.git` (its `config` and `hooks`, or the
-  `.git` file or link itself). The deep walk does not enter `.git` or
+  `.gitattributes`, and a nested `.git` (the same git parts, or the `.git`
+  file or link itself). Objects, refs, logs, `HEAD` and the index are not
+  guarded: ordinary git work changes them. The deep walk does not enter `.git` or
   `node_modules`. The deny rules above cover Claude Code only; Codex has no
   such rule, and a rule is not a check. No link is followed: a link or
   junction on the way to a guarded path is itself the guarded entry, and a
@@ -386,6 +390,17 @@ Rules checked at start (the listener does not start if one fails):
   `guarded` (at most 20) and any it could not put back in `not_restored`.
   The answer is not sent, because it can rest on the changed files. A job
   that must edit these files cannot run in listen mode.
+- **Blocked projects.** A partial scan or restore cannot be trusted: a file
+  the guard did not see or could not remove (for example a nested
+  `.git/config` with `core.fsmonitor`) can run code at the next `git status`,
+  also in a read-only job. So when a restore reports any path in
+  `not_restored`, or the second look finds a change, the listener records the
+  project in the state's `blocked` list (log `project_blocked`). Every later
+  job for that project, read-only included, is refused with
+  `project_blocked`. `listen` and `listen status` name blocked projects. A
+  person checks the project by hand, stops the listener, and runs
+  `zas-agent listen unblock`, which takes the profile lock (so it refuses
+  while a listener runs) and clears the list.
 - **Environment.** The child gets an allowlist, not the listener's
   environment: `PATH`, `HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
   `APPDATA`, `LOCALAPPDATA`, `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`,
@@ -473,7 +488,7 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
 `unknown_project`, `provider_not_configured`, `expired`, `edited`,
 `grant_inactive`, `conversation_exists`, `unknown_conversation`,
 `not_your_conversation`, `conversation_lost`, `busy`, `rate_limited`,
-`project_moved`, `config_changed`, `launch_failed`, `guard_failed`,
+`project_moved`, `project_blocked`, `config_changed`, `launch_failed`, `guard_failed`,
 `guarded_files_changed`, `timeout`, `permission_denied`, `cli_error`.
 
 ## 10. Residual risks and the upstream changes they need
@@ -519,7 +534,12 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
   after every write job, for both CLIs, and checked again 5 seconds later.
   On Windows a process the job starts and detaches can outlive both checks;
   the upstream fix is a Windows Job Object that ends the whole tree with the
-  CLI. Other files are not guarded: a build script
+  CLI. Such a process can also race the restore: it can swap a folder for a
+  link between the check and the write. A change seen by the second look
+  blocks the project, so the race needs a process that waits and then hits
+  a window of milliseconds; a full fix needs the Job Object or a restore
+  that writes through folder handles opened without following links, which
+  Node does not offer. Other files are not guarded: a build script
   or a test file a job changed can run later in your own tools. Use write
   modes only for projects you review before you run them.
 - **R8. Interrupted output.** After a crash in `running`, a Claude Code

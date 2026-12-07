@@ -70,6 +70,16 @@ export interface ListenState {
    *  try, so a resend after a crash is byte-equal and the note sender's
    *  receipt (and the server's idempotency key) answers it with the same item. */
   outbox: OutboxEntry[];
+  /** Projects no job may use until a person runs `listen unblock`: the guard
+   *  could not scan or put back everything, or a file changed after the job
+   *  ended. What a job left there can still run code. */
+  blocked: Record<string, BlockedProject>;
+}
+
+export interface BlockedProject {
+  at: number;
+  job: string;
+  why: 'not_restored' | 'late_change';
 }
 
 export interface OutboxEntry {
@@ -84,7 +94,7 @@ export interface OutboxEntry {
 export class StateError extends Error {}
 
 export function emptyState(now: number): ListenState {
-  return { v: STATE_VERSION, cursor: now, floor: now, last_poll: 0, rows: {}, jobs: {}, conversations: {}, rates: {}, ignored: {}, outbox: [] };
+  return { v: STATE_VERSION, cursor: now, floor: now, last_poll: 0, rows: {}, jobs: {}, conversations: {}, rates: {}, ignored: {}, outbox: [], blocked: {} };
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -113,6 +123,10 @@ export function loadState(path: string): ListenState | null {
   state.last_poll = typeof state.last_poll === 'number' ? state.last_poll : 0;
   state.floor = typeof state.floor === 'number' ? state.floor : state.cursor;
   state.outbox = Array.isArray(state.outbox) ? state.outbox : [];
+  if (value.blocked !== undefined && !isObject(value.blocked)) {
+    throw new StateError(`${path} has a "blocked" field that is not an object. Fix it by hand; the listener will not reset it.`);
+  }
+  state.blocked = isObject(state.blocked) ? state.blocked : {};
   return state;
 }
 

@@ -114,7 +114,7 @@ const USAGE = [
   '  zas-agent pair [--profile <name>]           pair this agent with a Zas account',
   '                 [--kind claude_code|codex|other] [--host <name>] [--no-open]',
   '  zas-agent listen [--profile <name>]         run jobs sent to this machine (off until listen.json enables it)',
-  '  zas-agent listen init|check|status|stop     set up, check, inspect or stop listen mode',
+  '  zas-agent listen init|check|status|stop|unblock  set up, check, inspect, stop or unblock listen mode',
   '  zas-agent telemetry [on|off]                say what this machine reports, or change it',
   '  zas-agent updates [on|off]                  show or change automatic updates',
   '  zas-agent update                            stage the latest release for the next launch',

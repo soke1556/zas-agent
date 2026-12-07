@@ -29,8 +29,8 @@ import { claudeSettings, EMPTY_MCP, runProcess } from './runner.js';
 import { emptyState, loadState, saveState, StateError, type ListenState } from './state.js';
 import { sendWebhook } from './webhook.js';
 
-export type ListenSub = 'run' | 'init' | 'check' | 'status' | 'stop';
-export const LISTEN_SUBS: readonly ListenSub[] = ['run', 'init', 'check', 'status', 'stop'];
+export type ListenSub = 'run' | 'init' | 'check' | 'status' | 'stop' | 'unblock';
+export const LISTEN_SUBS: readonly ListenSub[] = ['run', 'init', 'check', 'status', 'stop', 'unblock'];
 
 export const LOG_FILE = 'listen.log';
 export const LOG_MAX_BYTES = 1024 * 1024;
@@ -222,6 +222,19 @@ export function rosterReport(
   return lines;
 }
 
+/** Blocked projects, for `status` and `run`. */
+export function blockedLines(state: ListenState): string[] {
+  const lines = Object.entries(state.blocked).map(([name, b]) =>
+    `Blocked: project ${name} since ${new Date(b.at).toISOString()} after job ${b.job} (${b.why === 'late_change'
+      ? 'a guarded file changed after the job ended'
+      : 'the guard could not scan or put back every guarded file'}).`);
+  if (lines.length) {
+    lines.push('No job uses a blocked project. Check its agent files, .git folders and editor settings by hand,');
+    lines.push('then stop the listener and run "zas-agent listen unblock".');
+  }
+  return lines;
+}
+
 export interface ListenCliDeps {
   log: (line: string) => void;
   configFs?: ConfigFs;
@@ -276,7 +289,28 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     if (state.last_gap) log(`Last delivery gap: ${new Date(state.last_gap.from).toISOString()} to ${new Date(state.last_gap.to).toISOString()}.`);
     const ignored = Object.entries(state.ignored);
     if (ignored.length) log(`Ignored rows: ${ignored.map(([k, v]) => `${k} ${v}`).join(', ')}.`);
+    for (const line of blockedLines(state)) log(line);
     return 0;
+  }
+
+  if (sub === 'unblock') {
+    // Only while no listener runs: it holds the state in memory and would
+    // write its own copy back.
+    const lock = new FolderLock(paths.lock);
+    try { lock.acquire(); } catch (err) {
+      log(err instanceof LockHeldError ? 'Stop the listener first ("zas-agent listen stop").' : String(err));
+      return 1;
+    }
+    try {
+      let state: ListenState | null;
+      try { state = loadState(paths.state); } catch (err) { log((err as Error).message); return 1; }
+      const names = state ? Object.keys(state.blocked) : [];
+      if (!state || names.length === 0) { log('No project is blocked.'); return 0; }
+      state.blocked = {};
+      saveState(paths.state, state);
+      log(`Unblocked: ${names.join(', ')}. Jobs may use these projects again.`);
+      return 0;
+    } finally { lock.release(); }
   }
 
   // check and run both read the config and the trusted files.
@@ -344,6 +378,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     return 1;
   }
 
+  for (const line of blockedLines(state)) log(line);
   rmSync(paths.stop, { force: true });
   writeFileSync(paths.claudeMcp, EMPTY_MCP, { mode: 0o600 });
   writeFileSync(paths.claudeSettings, claudeSettings(), { mode: 0o600 });

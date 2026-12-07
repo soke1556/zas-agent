@@ -295,6 +295,10 @@ export class Listener {
         continue;
       }
       if (this.channelProblems.length > 0) break;
+      if (this.state.blocked[record.project]) {
+        this.finish(id, record, 'refused', { reason: 'project_blocked' });
+        continue;
+      }
       if (this.deps.currentConfigHash() !== this.deps.configHash) {
         this.finish(id, record, 'refused', { reason: 'config_changed' });
         continue;
@@ -419,6 +423,14 @@ export class Listener {
         };
         if (guard.changed.length > 0 || guard.failed.length > 0) {
           this.deps.log('guard_restored', { job: id, changed: guard.changed.length, failed: guard.failed.length });
+        }
+        // What the guard could not scan or put back, or what changed after the
+        // job ended, can still run code: no job uses the project until a
+        // person has looked at it and runs `listen unblock`.
+        const why = guard.failed.length > 0 ? 'not_restored' : late.changed.length > 0 ? 'late_change' : null;
+        if (why) {
+          this.state.blocked[record.project] = { at: this.deps.now(), job: id, why };
+          this.deps.log('project_blocked', { job: id, project: record.project, why });
         }
       }
       this.ended(id, record, outcome, entry.reason, guard);
