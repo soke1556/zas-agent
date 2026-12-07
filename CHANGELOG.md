@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-07
+
+### Fixed
+
+- The not-paired message names the agent's own profile
+  (`pair --profile <name>`) and the `zas_pair` tool, so a named profile such
+  as Cline or Codex is no longer told to pair the default profile. Thanks to
+  @heyitsjakub (#6, #30).
+
+### Added
+
+- `llms-install.md`: install steps for Cline, and a 400x400 logo.
+
+### Security
+
+- Update cross-spawn, hono and @hono/node-server in the lockfile (#29).
+
 ## [0.12.0] - 2026-10-29
 
 ### Changed
@@ -406,7 +423,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two separate identities that cannot read each other's keys.
 - Install snippets for Claude Code and Codex, printed by `zas-agent pair`.
 
-[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/soke1556/zas-agent/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/soke1556/zas-agent/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/soke1556/zas-agent/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/soke1556/zas-agent/compare/v0.9.0...v0.10.0

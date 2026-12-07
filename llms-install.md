@@ -63,9 +63,7 @@ minute. `--profile cline` keeps this identity apart from a Claude Code or
 Codex identity on the same machine.
 
 The server starts before it is paired. Until pairing finishes, the other
-tools answer `not_paired`. That message suggests `npx -y zas-agent pair`.
-Do not run that command as written: without `--profile cline` it pairs a
-different profile. Use step 2.
+tools answer `not_paired`. Use step 2 to pair.
 
 ## 2. Pair the agent with the user's Zas account
 
