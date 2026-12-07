@@ -7,7 +7,7 @@ import { parseArgs } from '../../src/cli.js';
 import { broadWriters, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
 import { findCommand, machineName, nextDelay, shimTarget } from '../../src/listen/cli.js';
 import { FolderLock, LockHeldError, STALE_MS } from '../../src/listen/lock.js';
-import { buildLaunch, LaunchError, runProcess, type LaunchInput } from '../../src/listen/runner.js';
+import { buildLaunch, claudeSettings, LaunchError, runProcess, type LaunchInput } from '../../src/listen/runner.js';
 import { emptyState, loadState, saveState, StateError, type WriteFs } from '../../src/listen/state.js';
 import { sendWebhook, signWebhook } from '../../src/listen/webhook.js';
 import { ZasError } from '../../src/errors.js';
@@ -255,5 +255,19 @@ describe('listen command line', () => {
   it('makes a machine name from the host name', () => {
     expect(machineName('DESKTOP-ABC 1')).toBe('DESKTOP-ABC-1');
     expect(machineName('---')).toBe('machine');
+  });
+});
+
+describe('deny rules for Claude Code', () => {
+  it('cover the guarded files, and name unblock in the unknown-command message', () => {
+    const deny: string[] = JSON.parse(claudeSettings()).permissions.deny;
+    const paths = [
+      '.claude/**', '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', '**/CLAUDE.md', '**/CLAUDE.local.md',
+      'AGENTS.md', '**/AGENTS.md', '.codex/**', '.agents/**', '.git', '.git/**', '**/.git', '**/.git/**',
+      '.gitmodules', '**/.gitmodules', '.gitattributes', '**/.gitattributes',
+      '.vscode/**', '.idea/**', '.husky/**',
+    ];
+    expect([...deny].sort()).toEqual(paths.flatMap((p) => [`Edit(${p})`, `Write(${p})`]).sort());
+    expect(parseArgs(['listen', 'nope']).message).toContain('init, check, status, stop, unblock');
   });
 });

@@ -14,7 +14,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { isAgentKind, type AgentKind } from './shared/agent.js';
 import { humanSentence, ZasError } from './errors.js';
 import { defaultEndpoints, loadIdentity, loadPending, PROFILE_RE } from './identity.js';
-import { isListenSub, runListen, type ListenSub } from './listen/cli.js';
+import { isListenSub, LISTEN_SUBS, runListen, type ListenSub } from './listen/cli.js';
 import { openInBrowser } from './open.js';
 import { runPair } from './pair.js';
 import { agentVersion, buildServer } from './server.js';
@@ -61,7 +61,7 @@ export function parseArgs(argv: string[]): Parsed {
       const next = argv[i + 1];
       if (isListenSub(next) && next !== 'run') { parsed.listen = next; i++; }
       else if (next !== undefined && !next.startsWith('--')) {
-        return { ...parsed, command: 'invalid', message: `Unknown listen command "${next}". Use init, check, status or stop.` };
+        return { ...parsed, command: 'invalid', message: `Unknown listen command "${next}". Use ${LISTEN_SUBS.filter((s) => s !== 'run').join(', ')}.` };
       }
     }
     else if (name === 'update') parsed.command = 'update';

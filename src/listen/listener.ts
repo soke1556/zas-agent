@@ -11,7 +11,7 @@ import {
   buildLaunch, LaunchError, parseClaudeOutput, parseCodexOutput, codexThreadId,
   type LaunchSpec, type RunOptions, type RunOutcome,
 } from './runner.js';
-import { OPEN_PHASES, prune, type JobRecord, type ListenState } from './state.js';
+import { prune, type BlockedProject, type JobRecord, type ListenState } from './state.js';
 import {
   assessJob, assessRow, countRate, grantLive, HOUR_MS, OWNER_ISSUER, unmodified, type Issuer,
 } from './trust.js';
@@ -78,13 +78,10 @@ export class Listener {
   private readonly running = new Map<string, Running>();
   private lastChannelCheck = 0;
   private channelProblems: string[] = [];
-  backlog = false;
 
   constructor(private readonly deps: ListenerDeps) {}
 
   get state(): ListenState { return this.deps.state; }
-  get paused(): string[] { return this.channelProblems; }
-  get runningJobs(): string[] { return [...this.running.keys()]; }
 
   private save(): void { this.deps.save(this.deps.state); }
 
@@ -122,11 +119,31 @@ export class Listener {
     record.at = this.deps.now();
     delete record.prompt;
     delete record.guarded;
-    const echo = job ?? {
-      job: id, workflow: record.workflow, provider: record.provider, project: record.project,
-      conversation: record.conversation,
-    };
-    this.queueNote(`${status}:${id}`, this.body(status, { ...echo, ...extra }), true);
+    this.queueNote(`${status}:${id}`, this.body(status, { ...(job ?? this.echo(id, record)), ...extra }), true);
+  }
+
+  /** A job that never ran: a conversation it would have opened goes with it. */
+  private failLaunch(id: string, record: JobRecord, reason: 'launch_failed' | 'guard_failed'): void {
+    if (record.op === 'new') delete this.state.conversations[record.conversation];
+    this.finish(id, record, 'failed', { reason });
+  }
+
+  /** No job uses this folder until a person runs `listen unblock`. */
+  private block(path: string, id: string, record: JobRecord, why: BlockedProject['why']): void {
+    this.state.blocked[path] = { at: this.deps.now(), job: id, project: record.project, why };
+    this.deps.log('project_blocked', { job: id, project: record.project, why });
+  }
+
+  /** A block holds the folder, not the name: another project name for the
+   *  same folder, a folder inside it or one around it is blocked too. A key
+   *  that is not an absolute path is not a folder this version wrote: it
+   *  blocks every project rather than none. */
+  private isBlocked(realPath: string): boolean {
+    return Object.keys(this.state.blocked).some((path) => !isAbsolute(path) || overlaps(path, realPath));
+  }
+
+  private conversationRunning(name: string): boolean {
+    return [...this.running.values()].some((r) => r.conversation === name);
   }
 
   /** On start: a job that may have run is reported and never run again. */
@@ -138,10 +155,7 @@ export class Listener {
       this.deps.log('recovered_interrupted', { job: id, phase: record.phase });
       // A write job that was never followed by a restore: its guarded files
       // were not checked, and the snapshot is gone.
-      if (record.guarded !== undefined) {
-        this.state.blocked[record.guarded] = { at: this.deps.now(), job: id, project: record.project, why: 'interrupted' };
-        this.deps.log('project_blocked', { job: id, project: record.project, why: 'interrupted' });
-      }
+      if (record.guarded !== undefined) this.block(record.guarded, id, record, 'interrupted');
       this.finish(id, record, 'interrupted', {});
     }
     this.save();
@@ -180,7 +194,6 @@ export class Listener {
     const from = Math.max(this.state.cursor - OVERLAP_MS, this.state.floor);
     let after: PagedRow | undefined;
     let pages = 0;
-    this.backlog = false;
     for (; pages < MAX_PAGES; pages += 1) {
       const rows = await this.deps.zas.fetchPage(from, after);
       for (const row of rows) {
@@ -191,10 +204,7 @@ export class Listener {
       after = rows[rows.length - 1];
       if (rows.length < PAGE_SIZE) break;
     }
-    if (pages >= MAX_PAGES) {
-      this.backlog = true;
-      this.deps.log('backlog');
-    }
+    if (pages >= MAX_PAGES) this.deps.log('backlog');
   }
 
   private ignore(row: PagedRow, reason: string): void {
@@ -277,7 +287,7 @@ export class Listener {
       prompt: job.prompt, deadline: outcome.deadline,
     };
     const busy = this.running.size >= this.deps.config.max_concurrent
-      || [...this.running.values()].some((r) => r.conversation === job.conversation)
+      || this.conversationRunning(job.conversation)
       || waiting > 0;
     this.deps.log('received', { row: row.id, job: job.job, issuer: issuer.id, queued: busy });
     this.queueNote(`received:${job.job}`, this.body('received', { ...jobEcho(job), ...(busy ? { queued: true } : {}) }));
@@ -303,7 +313,7 @@ export class Listener {
       .sort((a, b) => a[1].at - b[1].at);
     for (const [id, record] of waiting) {
       if (this.running.size >= this.deps.config.max_concurrent) break;
-      if ([...this.running.values()].some((r) => r.conversation === record.conversation)) continue;
+      if (this.conversationRunning(record.conversation)) continue;
       // A write job runs alone in its folder. Two snapshots that overlap
       // would let one job's restore put back what the other changed. The
       // folder counts, not the name: two project names can share a folder,
@@ -331,11 +341,7 @@ export class Listener {
         this.finish(id, record, 'refused', { reason: 'project_moved' });
         continue;
       }
-      // A block holds the folder, not the name: another project name for
-      // the same folder, a folder inside it or one around it is refused too.
-      // A key that is not an absolute path is not a folder this version wrote:
-      // it blocks every project rather than none.
-      if (Object.keys(this.state.blocked).some((path) => !isAbsolute(path) || overlaps(path, project.realPath))) {
+      if (this.isBlocked(project.realPath)) {
         this.finish(id, record, 'refused', { reason: 'project_blocked' });
         continue;
       }
@@ -380,8 +386,7 @@ export class Listener {
     } catch (err) {
       if (!(err instanceof LaunchError)) throw err;
       this.deps.log('launch_refused', { job: id, error: err.message });
-      if (record.op === 'new') delete this.state.conversations[record.conversation];
-      this.finish(id, record, 'failed', { reason: 'launch_failed' });
+      this.failLaunch(id, record, 'launch_failed');
       return;
     }
     // A job that may change files runs between a snapshot of the guarded
@@ -393,8 +398,7 @@ export class Listener {
         before = this.deps.guard.snapshot(project.realPath);
       } catch (err) {
         this.deps.log('guard_refused', { job: id, error: (err as Error).message.slice(0, 160) });
-        if (record.op === 'new') delete this.state.conversations[record.conversation];
-        this.finish(id, record, 'failed', { reason: 'guard_failed' });
+        this.failLaunch(id, record, 'guard_failed');
         return;
       }
     }
@@ -441,7 +445,7 @@ export class Listener {
         const once = (): GuardReport => {
           try { return this.deps.guard.restore(project.realPath, snap); } catch { return { changed: [], failed: ['(restore)'] }; }
         };
-        guard = once();
+        const first = once();
         // A process the job left behind can change files after the CLI ended
         // (on Windows nothing ties a detached grandchild to the job). Look
         // again after a pause; the project stays held until then.
@@ -449,8 +453,8 @@ export class Listener {
         const late = once();
         if (late.changed.length > 0 || late.failed.length > 0) this.deps.log('guard_late_change', { job: id, changed: late.changed.length });
         guard = {
-          changed: [...new Set([...guard.changed, ...late.changed])].sort(),
-          failed: [...new Set([...guard.failed, ...late.failed])].sort(),
+          changed: [...new Set([...first.changed, ...late.changed])].sort(),
+          failed: [...new Set([...first.failed, ...late.failed])].sort(),
         };
         if (guard.changed.length > 0 || guard.failed.length > 0) {
           this.deps.log('guard_restored', { job: id, changed: guard.changed.length, failed: guard.failed.length });
@@ -459,10 +463,7 @@ export class Listener {
         // job ended, can still run code: no job uses the project until a
         // person has looked at it and runs `listen unblock`.
         const why = guard.failed.length > 0 ? 'not_restored' : late.changed.length > 0 ? 'late_change' : null;
-        if (why) {
-          this.state.blocked[project.realPath] = { at: this.deps.now(), job: id, project: record.project, why };
-          this.deps.log('project_blocked', { job: id, project: record.project, why });
-        }
+        if (why) this.block(project.realPath, id, record, why);
       }
       this.ended(id, record, outcome, entry.reason, guard);
     });
@@ -476,7 +477,7 @@ export class Listener {
   }
 
   private ended(
-    id: string, record: JobRecord, outcome: RunOutcome, reason: AbortReason | undefined, guard: GuardReport | null = null,
+    id: string, record: JobRecord, outcome: RunOutcome, reason: AbortReason | undefined, guard: GuardReport | null,
   ): void {
     this.running.delete(id);
     const conversation = this.state.conversations[record.conversation];
@@ -496,10 +497,8 @@ export class Listener {
       });
     } else if (reason === 'stop') this.finish(id, record, 'interrupted', {});
     else if (reason === 'grant') this.finish(id, record, 'failed', { reason: 'grant_inactive' });
-    else if (outcome.spawnError) {
-      if (record.op === 'new') delete this.state.conversations[record.conversation];
-      this.finish(id, record, 'failed', { reason: 'launch_failed' });
-    } else if (outcome.timedOut) this.finish(id, record, 'failed', { reason: 'timeout' });
+    else if (outcome.spawnError) this.failLaunch(id, record, 'launch_failed');
+    else if (outcome.timedOut) this.finish(id, record, 'failed', { reason: 'timeout' });
     else if (outcome.overflow) this.finish(id, record, 'failed', { reason: 'cli_error' });
     else {
       const parsed = record.provider === 'claude' ? parseClaudeOutput(outcome.stdout) : parseCodexOutput(outcome.stdout);
@@ -549,10 +548,5 @@ export class Listener {
     }
     await Promise.allSettled(waits);
     this.save();
-  }
-
-  /** Whether any job is still open (for status). */
-  openJobs(): Array<[string, JobRecord]> {
-    return Object.entries(this.state.jobs).filter(([, j]) => OPEN_PHASES.has(j.phase));
   }
 }

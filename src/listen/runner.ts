@@ -5,7 +5,8 @@
 // not for a note from a remote issuer.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
-import type { ClaudeMode, CodexSandbox, ProjectConfig, ProviderConfig } from './config.js';
+import { CLAUDE_MODES, CODEX_SANDBOXES, type ProjectConfig, type ProviderConfig } from './config.js';
+import { GUARDED_DIRS, GUARDED_FILES, GUARDED_NAMES } from './guard.js';
 import type { Op, Provider } from './job.js';
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -62,8 +63,8 @@ export function childEnv(
   return env;
 }
 
-const CLAUDE_MODE_SET: ReadonlySet<string> = new Set<ClaudeMode>(['plan', 'default', 'acceptEdits']);
-const CODEX_SANDBOX_SET: ReadonlySet<string> = new Set<CodexSandbox>(['read-only', 'workspace-write']);
+const CLAUDE_MODE_SET: ReadonlySet<string> = new Set(CLAUDE_MODES);
+const CODEX_SANDBOX_SET: ReadonlySet<string> = new Set(CODEX_SANDBOXES);
 
 function listenerFile(path: string | undefined): string {
   if (!path || !isAbsolute(path) || path.startsWith('-')) throw new LaunchError('bad listener file path');
@@ -114,13 +115,14 @@ export function buildLaunch(input: LaunchInput): LaunchSpec {
 }
 
 /** The deny rules Claude Code gets on every run: files that would raise what a
- *  later run, or the person's own terminal, does. */
+ *  later run, or the person's own terminal, does. Built from the guard's own
+ *  lists, so the rules and the restore cover the same files. */
 export function claudeSettings(): string {
   const paths = [
-    '.claude/**', '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', '**/CLAUDE.md', '**/CLAUDE.local.md',
-    'AGENTS.md', '**/AGENTS.md', '.codex/**', '.agents/**', '.git', '.git/**', '**/.git', '**/.git/**',
-    '.gitmodules', '**/.gitmodules', '.gitattributes', '**/.gitattributes',
-    '.vscode/**', '.idea/**', '.husky/**',
+    ...GUARDED_FILES,
+    ...GUARDED_DIRS.map((d) => `${d}/**`),
+    ...[...GUARDED_NAMES].map((n) => `**/${n}`),
+    '.git/**', '**/.git', '**/.git/**',
   ];
   const deny = paths.flatMap((p) => [`Edit(${p})`, `Write(${p})`]);
   return `${JSON.stringify({ permissions: { deny }, disableAllHooks: true }, null, 2)}\n`;

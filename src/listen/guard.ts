@@ -8,7 +8,7 @@
 // No link is ever followed: a link (or junction) on the way to a guarded path
 // is itself the guarded entry, so a restore never writes through it.
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, type Dirent } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 
 /** Parts of a git folder that can make git run code or read another place:
  *  config (also per worktree), hooks, info (attributes, exclude), the link to a
@@ -273,7 +273,10 @@ export function restore(root: string, before: Snapshot): GuardReport {
   for (const [path, bytes] of before) {
     const full = join(root, path);
     let same = false;
-    try { same = stopAt(root, path)?.path === full && kindOf(full) === 'file' && readFileSync(full).equals(bytes); } catch { same = false; }
+    try {
+      const hit = stopAt(root, path);
+      same = hit?.path === full && hit.kind === 'file' && readFileSync(full).equals(bytes);
+    } catch { /* not the same */ }
     if (same) continue;
     changed.add(path);
     try {
@@ -287,7 +290,8 @@ export function restore(root: string, before: Snapshot): GuardReport {
         if (kind !== null && kind !== 'dir') rmSync(at, { force: true });
         if (kindOf(at) === null) mkdirSync(at);
       }
-      if (kindOf(full) !== null && kindOf(full) !== 'file') rmSync(full, { force: true, recursive: kindOf(full) === 'dir' });
+      const last = kindOf(full);
+      if (last !== null && last !== 'file') rmSync(full, { force: true, recursive: last === 'dir' });
       writeFileSync(full, bytes);
     } catch { failed.add(path); }
   }

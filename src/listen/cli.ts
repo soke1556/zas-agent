@@ -18,7 +18,7 @@ import { ZasError } from '../errors.js';
 import { agentHome, loadIdentity, profileDir } from '../identity.js';
 import { checkPaths, type AclDeps, realAclDeps } from './acl.js';
 import {
-  configHash, configPath, ListenConfigError, parseConfig, STATE_FILE, templateConfig,
+  configHash, configPath, isWriteMode, ListenConfigError, parseConfig, STATE_FILE, templateConfig,
   type ConfigFs, type ListenConfig,
 } from './config.js';
 import { realGuard } from './guard.js';
@@ -27,7 +27,7 @@ import { NAME_RE, PROVIDERS, type Provider } from './job.js';
 import { Listener, type LogFields } from './listener.js';
 import { FolderLock, HEARTBEAT_MS, LockHeldError, readLock } from './lock.js';
 import { claudeSettings, EMPTY_MCP, runProcess } from './runner.js';
-import { emptyState, loadState, saveState, StateError, type ListenState } from './state.js';
+import { emptyState, loadState, OPEN_PHASES, saveState, StateError, type BlockedProject, type ListenState } from './state.js';
 import { sendWebhook } from './webhook.js';
 
 export type ListenSub = 'run' | 'init' | 'check' | 'status' | 'stop' | 'unblock';
@@ -223,14 +223,16 @@ export function rosterReport(
   return lines;
 }
 
+const BLOCK_REASONS: Record<BlockedProject['why'], string> = {
+  late_change: 'a guarded file changed after the job ended',
+  interrupted: 'the listener stopped before it could check the guarded files',
+  not_restored: 'the guard could not scan or put back every guarded file',
+};
+
 /** Blocked projects, for `status` and `run`. */
 export function blockedLines(state: ListenState): string[] {
   const lines = Object.entries(state.blocked).map(([path, b]) =>
-    `Blocked: project ${b.project} (${path}) since ${new Date(b.at).toISOString()} after job ${b.job} (${b.why === 'late_change'
-      ? 'a guarded file changed after the job ended'
-      : b.why === 'interrupted'
-        ? 'the listener stopped before it could check the guarded files'
-        : 'the guard could not scan or put back every guarded file'}).`);
+    `Blocked: project ${b.project} (${path}) since ${new Date(b.at).toISOString()} after job ${b.job} (${BLOCK_REASONS[b.why] ?? BLOCK_REASONS.not_restored}).`);
   if (lines.length) {
     lines.push('No job uses a blocked project. Check its agent files, .git folders and editor settings by hand,');
     lines.push('then stop the listener and run "zas-agent listen unblock".');
@@ -284,7 +286,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     let state: ListenState | null;
     try { state = loadState(paths.state); } catch (err) { log((err as Error).message); return 1; }
     if (!state) { log('No state yet.'); return 0; }
-    const open = Object.entries(state.jobs).filter(([, j]) => ['received', 'launching', 'running'].includes(j.phase));
+    const open = Object.entries(state.jobs).filter(([, j]) => OPEN_PHASES.has(j.phase));
     log(`Last poll: ${state.last_poll ? new Date(state.last_poll).toISOString() : 'never'}.`);
     log(`Open jobs: ${open.length}${open.length ? ` (${open.map(([id, j]) => `${id} ${j.phase}`).join(', ')})` : ''}.`);
     log(`Notes waiting to send: ${state.outbox.length}.`);
@@ -351,7 +353,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
       for (const line of rosterReport('results', await zas.roster('results'), identity.agent_uid, config)) log(line);
       for (const [name, p] of Object.entries(config.projects)) {
         const modes = [p.claude && `Claude ${p.claude.permission_mode}`, p.codex && `Codex ${p.codex.sandbox}`].filter(Boolean).join(', ');
-        const writes = p.claude?.permission_mode === 'acceptEdits' || p.codex?.sandbox === 'workspace-write';
+        const writes = isWriteMode(p, 'claude') || isWriteMode(p, 'codex');
         log(`Project ${name}: ${p.realPath} (${modes})${writes ? ': CAN CHANGE FILES' : ''}`);
       }
     } catch (err) {
