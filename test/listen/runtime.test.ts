@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseArgs } from '../../src/cli.js';
 import { checkPaths, foldersAbove, otherWriters, ownerOf, writableByOthers, type AclDeps } from '../../src/listen/acl.js';
-import { findCommand, machineName, nextDelay, packageFolders, shimTarget, trustedPaths } from '../../src/listen/cli.js';
+import { findCommand, machineName, nextDelay, outerModuleFolders, packageFolders, shimTarget, trustedPaths } from '../../src/listen/cli.js';
 import { FolderLock, LockHeldError, STALE_MS } from '../../src/listen/lock.js';
 import { buildLaunch, claudeSettings, LaunchError, runProcess, type LaunchInput } from '../../src/listen/runner.js';
 import { emptyState, loadState, saveState, StateError, type WriteFs } from '../../src/listen/state.js';
@@ -251,6 +251,14 @@ describe('who may change trusted files', () => {
       '/g/lib/node_modules/@scope/pkg/dist', '/g/lib/node_modules/@scope/pkg', '/g/lib/node_modules/@scope', '/g/lib/node_modules',
     ]);
     expect(packageFolders('/opt/b/codex.js')).toEqual([]);
+    // A node_modules folder beside any folder above the script is trusted too.
+    const top = mkdtempSync(join(tmpdir(), 'zas-mods-'));
+    try {
+      mkdirSync(join(top, 'node_modules'));
+      mkdirSync(join(top, 'a', 'b'), { recursive: true });
+      expect(outerModuleFolders(join(top, 'a', 'b', 'cli.js'))).toContain(join(top, 'node_modules'));
+      expect(outerModuleFolders(join(top, 'a', 'b', 'cli.js'))).not.toContain(join(top, 'a', 'node_modules'));
+    } finally { rmSync(top, { recursive: true, force: true }); }
   });
 
   it('checks mode bits and owner on POSIX', () => {

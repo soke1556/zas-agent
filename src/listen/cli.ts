@@ -171,6 +171,19 @@ export function packageFolders(script: string): string[] {
   return out;
 }
 
+/** Every `node_modules` folder that exists beside a folder above the script.
+ *  Node looks in each of them for an import the package does not hold, so
+ *  each must be as closed as the package itself. */
+export function outerModuleFolders(script: string): string[] {
+  const out: string[] = [];
+  for (let dir = dirname(script); ; dir = dirname(dir)) {
+    const modules = join(dir, 'node_modules');
+    if (basename(dir).toLowerCase() !== 'node_modules' && existsSync(modules)) out.push(modules);
+    if (dirname(dir) === dir) break;
+  }
+  return out;
+}
+
 /** The paths the listener trusts and the ones it only warns about. */
 export function trustedPaths(
   paths: ListenPaths, config: ListenConfig, nodePath: string = process.execPath,
@@ -185,6 +198,7 @@ export function trustedPaths(
     if (provider.runner === 'node') {
       trusted.add(nodePath).add(dirname(nodePath));
       for (const dir of packageFolders(provider.command)) trusted.add(dir);
+      for (const dir of outerModuleFolders(provider.command)) trusted.add(dir);
     }
   }
   const shared = Object.values(config.projects).map((p) => p.realPath);
