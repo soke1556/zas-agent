@@ -184,7 +184,10 @@ describe('trust: plain metadata (checks 3 and 4)', () => {
     // A listed agent keeps its own scope, and every other rule still holds.
     expect(assessRow(row(undefined), on, OWNER, SELF)).toMatchObject({ kind: 'issuer', issuer: { id: ISSUER, scope: on.issuers[0] } });
     expect(assessRow(row(undefined, { agent: SELF }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'own_note' });
-    expect(assessRow(row(undefined, { agent: '' }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'unlisted_agent' });
+    // An agent uid never stands in for the person's device, which skips the grant check.
+    for (const agent of ['', 'owner', '__proto__', 'constructor', 'a/b/c/d/e', 'x'.repeat(129)]) {
+      expect(assessRow(row(undefined, { agent }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'bad_agent_uid' });
+    }
     expect(assessRow(row(undefined, { agent: 'stranger-agent', sender: 'someone-else' }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'wrong_sender' });
     expect(assessRow(row(undefined, { agent: 'stranger-agent', foreign: ['dropoff_id'] }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'foreign_row' });
     expect(assessRow(row(undefined, { agent: undefined }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'owner_device_off' });
