@@ -39,6 +39,12 @@ export interface OwnerDevices extends Scope {
   allowed: boolean;
 }
 
+/** One scope for every agent of the account that is not in `issuers`. The
+ *  channel's own Send grants then say who may start a job. */
+export interface AnyAgent extends Scope {
+  allowed: boolean;
+}
+
 export interface ProjectConfig {
   path: string;
   /** The real path at start, symlinks and junctions resolved. */
@@ -81,6 +87,7 @@ export interface ListenConfig {
   max_result_chars: number;
   max_jobs_per_hour: number;
   owner_devices: OwnerDevices;
+  any_agent: AnyAgent;
   issuers: IssuerConfig[];
   projects: Record<string, ProjectConfig>;
   providers: Partial<Record<Provider, ProviderConfig>>;
@@ -115,7 +122,7 @@ const TOP_KEYS = new Set([
   'enabled', 'machine', 'inbox', 'results', 'allow_other_channels',
   'allow_single_channel', 'poll_seconds', 'max_concurrent',
   'max_job_age_minutes', 'job_timeout_minutes', 'max_result_chars',
-  'max_jobs_per_hour', 'owner_devices', 'issuers', 'projects', 'providers',
+  'max_jobs_per_hour', 'owner_devices', 'any_agent', 'issuers', 'projects', 'providers',
   'webhook',
 ]);
 
@@ -304,6 +311,22 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     if (owner_devices.allowed) warnings.push('owner_devices.allowed is on: every device signed in to your account can start jobs (risk R6)');
   }
 
+  // Left out means off, so a file written before 0.13.3 keeps its meaning.
+  const anyRaw = o.any_agent === undefined ? { allowed: false } : o.any_agent;
+  let any_agent: AnyAgent = { allowed: false, projects: [], providers: [], ops: [], allow_write: false };
+  if (!isObject(anyRaw)) problems.push('any_agent must be an object');
+  else {
+    unknownKeys(anyRaw, ['allowed', 'projects', 'providers', 'ops', 'allow_write'], 'any_agent', problems);
+    if (typeof anyRaw.allowed !== 'boolean') problems.push('any_agent.allowed must be true or false');
+    any_agent = { allowed: anyRaw.allowed === true, ...scopeOf(anyRaw, 'any_agent', problems) };
+    if (any_agent.allowed) {
+      warnings.push('any_agent.allowed is on: every agent of your account that may send to the inbox can start jobs, also one you connect later (risk R10)');
+      if (any_agent.allow_write) {
+        warnings.push('any_agent.allow_write is on: each of those agents can start a job that changes files');
+      }
+    }
+  }
+
   const issuers: IssuerConfig[] = [];
   if (!Array.isArray(o.issuers)) problems.push('issuers must be a list');
   else {
@@ -323,7 +346,7 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     });
   }
 
-  for (const scope of [...issuers.map((s) => ({ s, where: `issuer ${s.label}` })), { s: owner_devices as Scope, where: 'owner_devices' }]) {
+  for (const scope of [...issuers.map((s) => ({ s, where: `issuer ${s.label}` })), { s: owner_devices as Scope, where: 'owner_devices' }, { s: any_agent as Scope, where: 'any_agent' }]) {
     for (const p of scope.s.projects) {
       const project = projects[p];
       if (!project) { problems.push(`${scope.where} names project "${p}", which is not in projects`); continue; }
@@ -367,6 +390,7 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     max_result_chars: numbers.max_result_chars,
     max_jobs_per_hour: numbers.max_jobs_per_hour,
     owner_devices,
+    any_agent,
     issuers,
     projects,
     providers,
@@ -402,6 +426,7 @@ export function templateConfig(machine: string, commands: Partial<Record<Provide
     max_result_chars: 4000,
     max_jobs_per_hour: 30,
     owner_devices: { allowed: false, projects: [], providers: [], ops: [], allow_write: false },
+    any_agent: { allowed: false, projects: [], providers: [], ops: [], allow_write: false },
     issuers: [],
     projects: {},
     providers: Object.fromEntries(

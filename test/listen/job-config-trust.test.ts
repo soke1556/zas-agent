@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ListenConfigError, parseConfig, type ConfigFs } from '../../src/listen/config.js';
 import { clip, parseJob, zonedTime } from '../../src/listen/job.js';
 import { emptyState } from '../../src/listen/state.js';
-import { assessJob, assessRow, countRate, grantLive, unmodified, type Issuer } from '../../src/listen/trust.js';
+import { assessJob, assessRow, looksLikeJob, countRate, grantLive, unmodified, type Issuer } from '../../src/listen/trust.js';
 import { baseConfig, ISSUER, job, OTHER, OWNER, row, sealed, SELF, T0, abs, WIN } from './helpers.js';
 
 describe('job wire format', () => {
@@ -115,6 +115,27 @@ describe('config', () => {
     expect(warnings.join(' ')).toMatch(/allow_single_channel is on/);
   });
 
+  it('keeps any_agent off unless the file turns it on, and warns when it is on', () => {
+    const off = parseConfig(rawConfig(), FS);
+    expect(off.config.any_agent).toEqual({ allowed: false, projects: [], providers: [], ops: [], allow_write: false });
+    expect(off.warnings.join('\n')).not.toMatch(/any_agent/);
+    const scope = { allowed: true, projects: ['demo'], providers: ['claude'], ops: ['new'] };
+    const on = parseConfig(rawConfig({ any_agent: scope }), FS);
+    expect(on.config.any_agent).toEqual({ ...scope, allow_write: false });
+    expect(on.warnings.join('\n')).toMatch(/any_agent\.allowed is on: every agent of your account.*R10/);
+    expect(on.warnings.join('\n')).not.toMatch(/any_agent\.allow_write/);
+    expect(parseConfig(rawConfig({ any_agent: { ...scope, allow_write: true } }), FS).warnings.join('\n'))
+      .toMatch(/any_agent\.allow_write is on/);
+  });
+
+  it('checks any_agent like the other scopes', () => {
+    expect(problems(rawConfig({ any_agent: true })).join(' ')).toMatch(/any_agent must be an object/);
+    expect(problems(rawConfig({ any_agent: {} })).join(' ')).toMatch(/any_agent\.allowed must be true or false/);
+    expect(problems(rawConfig({ any_agent: { allowed: true, everyone: true } })).join(' ')).toMatch(/any_agent: unknown field "everyone"/);
+    expect(problems(rawConfig({ any_agent: { allowed: true, projects: ['nowhere'] } })).join(' ')).toMatch(/any_agent names project "nowhere"/);
+    expect(problems(rawConfig({ any_agent: { allowed: true, providers: ['gpt'] } })).join(' ')).toMatch(/any_agent\.providers/);
+  });
+
   it('names the unelevated Windows sandbox for Codex unless the file names one', () => {
     const codex = (over: Record<string, unknown> = {}) => ({ providers: { codex: { command: abs('bin', 'codex.js'), ...over } } });
     expect(parseConfig(rawConfig(codex()), FS).config.providers.codex?.windows_sandbox).toBe('unelevated');
@@ -155,6 +176,20 @@ describe('trust: plain metadata (checks 3 and 4)', () => {
     expect(assessRow(row(undefined, { agent: undefined }), on, OWNER, SELF)).toMatchObject({ kind: 'issuer', issuer: { id: 'owner' } });
   });
 
+  it('takes an unlisted agent only when any_agent is on, with the shared scope', () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude'], ops: ['new'], allow_write: false } as const;
+    const on = baseConfig({ any_agent: { ...any_agent, projects: [...any_agent.projects], providers: [...any_agent.providers], ops: [...any_agent.ops] } });
+    const verdict = assessRow(row(undefined, { agent: 'stranger-agent' }), on, OWNER, SELF);
+    expect(verdict).toMatchObject({ kind: 'issuer', issuer: { id: 'stranger-agent', scope: on.any_agent } });
+    // A listed agent keeps its own scope, and every other rule still holds.
+    expect(assessRow(row(undefined), on, OWNER, SELF)).toMatchObject({ kind: 'issuer', issuer: { id: ISSUER, scope: on.issuers[0] } });
+    expect(assessRow(row(undefined, { agent: SELF }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'own_note' });
+    expect(assessRow(row(undefined, { agent: '' }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'unlisted_agent' });
+    expect(assessRow(row(undefined, { agent: 'stranger-agent', sender: 'someone-else' }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'wrong_sender' });
+    expect(assessRow(row(undefined, { agent: 'stranger-agent', foreign: ['dropoff_id'] }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'foreign_row' });
+    expect(assessRow(row(undefined, { agent: undefined }), on, OWNER, SELF)).toEqual({ kind: 'ignore', reason: 'owner_device_off' });
+  });
+
   it('sees an edited row (PATCH or overwrite moves updateTime)', () => {
     expect(unmodified(row(undefined))).toBe(true);
     expect(unmodified(row(undefined, { updateTime: '2026-12-07T12:00:01.000000Z' }))).toBe(false);
@@ -180,8 +215,6 @@ describe('trust: the sealed job (checks 6 to 11)', () => {
   });
 
   it.each([
-    ['wrong title', sealed(job(), T0, { title: 'notes' }), 'bad_job'],
-    ['a file', sealed(job(), T0, { kind: 'file' }), 'bad_job'],
     ['missing sealed time', sealed(job(), T0, { created_at: undefined }), 'bad_job'],
     ['loose sealed time', sealed(job(), T0, { created_at: '2026-12-07' }), 'bad_job'],
     ['bad json', sealed('{nope'), 'bad_job'],
@@ -193,6 +226,47 @@ describe('trust: the sealed job (checks 6 to 11)', () => {
     ['resume of an unknown conversation', sealed(job({ op: 'resume' })), 'unknown_conversation'],
   ])('refuses %s', (_n, manifest, reason) => {
     expect(assessJob(manifest, issuer, config, state(), T0)).toMatchObject({ kind: 'refuse', reason });
+  });
+
+  const person: Issuer = { id: 'owner', label: 'your device', scope: config.issuers[0] };
+
+  it('takes a job with no title from a person, as they paste it', () => {
+    for (const title of [undefined, null, '', '  ']) {
+      expect(assessJob(sealed(job(), T0, { title }), person, config, state(), T0).kind).toBe('accept');
+    }
+    const padded = `\n  ${JSON.stringify(job(), null, 2)}\n`;
+    expect(assessJob(sealed(padded, T0, { title: '' }), person, config, state(), T0).kind).toBe('accept');
+  });
+
+  it('refuses a job with no title from an agent: an agent sets the title', () => {
+    expect(assessJob(sealed(job(), T0, { title: '' }), issuer, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+    expect(assessJob(sealed(job(), T0, { title: undefined }), issuer, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+  });
+
+  it('refuses a title that is nearly right, so the sender is told', () => {
+    for (const title of ['zas-job ', 'Zas-Job', ' ZAS-JOB']) {
+      expect(assessJob(sealed(job(), T0, { title }), issuer, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+      expect(assessJob(sealed(job(), T0, { title }), person, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+    }
+  });
+
+  it('refuses a pasted job with a mistake in it, so the person is told', () => {
+    const broken = JSON.stringify(job()).replace('"zas_job":1', '\u201czas_job\u201d:1');
+    expect(assessJob(sealed(broken, T0, { title: '' }), person, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+    const extra = JSON.stringify({ ...job(), note: 'hi' });
+    expect(assessJob(sealed(extra, T0, { title: '' }), person, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+  });
+
+  it.each([
+    ['a note with another title', sealed(job(), T0, { title: 'notes' })],
+    ['a file', sealed(job(), T0, { kind: 'file' })],
+    ['a plain note', sealed('Lunch at one?', T0, { title: '' })],
+    ['a note about jobs', sealed('How does zas_job work?', T0, { title: undefined })],
+    ['other JSON', sealed('{"hello":1}', T0, { title: '' })],
+    ['a note with no text', { kind: 'text', title: '', created_at: new Date(T0).toISOString() }],
+  ])('stays silent for %s: it is not a job', (_n, manifest) => {
+    expect(looksLikeJob(manifest)).toBe(false);
+    expect(assessJob(manifest, issuer, config, state(), T0)).toEqual({ kind: 'silent', reason: 'not_a_job' });
   });
 
   it('stays silent for another machine and for a duplicate job id', () => {

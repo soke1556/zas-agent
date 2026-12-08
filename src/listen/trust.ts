@@ -50,8 +50,12 @@ export function assessRow(row: InboxRow, config: ListenConfig, ownerUid: string,
   if (row.agent !== undefined) {
     if (row.agent === selfUid) return { kind: 'ignore', reason: 'own_note' };
     const entry = config.issuers.find((i) => i.agent_uid === row.agent);
-    if (!entry) return { kind: 'ignore', reason: 'unlisted_agent' };
-    return { kind: 'issuer', issuer: { id: entry.agent_uid, label: entry.label, scope: entry } };
+    if (entry) return { kind: 'issuer', issuer: { id: entry.agent_uid, label: entry.label, scope: entry } };
+    // Not listed. With `any_agent` on, the server's word that this agent of
+    // the account wrote the row is enough, and its Send grant on the inbox is
+    // checked before a launch like any issuer's (check 13).
+    if (!config.any_agent.allowed || row.agent === '') return { kind: 'ignore', reason: 'unlisted_agent' };
+    return { kind: 'issuer', issuer: { id: row.agent, label: `agent ${row.agent}`, scope: config.any_agent } };
   }
   if (!config.owner_devices.allowed) return { kind: 'ignore', reason: 'owner_device_off' };
   return { kind: 'issuer', issuer: { id: OWNER_ISSUER, label: 'your device', scope: config.owner_devices } };
@@ -71,8 +75,25 @@ export interface Opened {
   created_at?: unknown;
 }
 
+function untitled(manifest: Opened): boolean {
+  return manifest.title === undefined || manifest.title === null
+    || (typeof manifest.title === 'string' && manifest.title.trim() === '');
+}
+
+/** Whether a note is meant as a job: its title is `zas-job` (also with other
+ *  capitals or spaces around it, which is a mistake the sender is told
+ *  about), or it has no title and its text starts as a JSON object and names
+ *  `zas_job`. Any other note is ordinary channel content and earns no reply.
+ *  This is a wide first look: `assessJob` then decides, and a note that
+ *  passes here with a mistake in it is refused there. */
+export function looksLikeJob(manifest: Opened): boolean {
+  if (manifest.kind !== 'text' || typeof manifest.text !== 'string') return false;
+  if (typeof manifest.title === 'string' && manifest.title.trim().toLowerCase() === JOB_TITLE) return true;
+  return untitled(manifest) && manifest.text.trimStart().startsWith('{') && manifest.text.includes('zas_job');
+}
+
 export type JobVerdict =
-  /** No reply: another machine's job, or a job already handled. */
+  /** No reply: an ordinary note, another machine's job, or a job already handled. */
   | { kind: 'silent'; reason: string; job?: Job }
   | { kind: 'refuse'; reason: string; job?: Job }
   | { kind: 'accept'; job: Job; deadline: number };
@@ -85,12 +106,17 @@ export function assessJob(
   state: ListenState,
   now: number,
 ): JobVerdict {
-  if (manifest.kind !== 'text' || manifest.title !== JOB_TITLE || typeof manifest.text !== 'string') {
+  if (!looksLikeJob(manifest)) return { kind: 'silent', reason: 'not_a_job' };
+  // The title is the mark that a note is meant as a job. Only a person's own
+  // device may leave it out: the app saves a title as a later change, and a
+  // changed row is refused. An agent sets the title in the same write, so a
+  // JSON text it only passed on is not a job.
+  if (manifest.title !== JOB_TITLE && !(untitled(manifest) && issuer.id === OWNER_ISSUER)) {
     return { kind: 'refuse', reason: 'bad_job' };
   }
   const sealedAt = zonedTime(manifest.created_at);
   if (sealedAt === null) return { kind: 'refuse', reason: 'bad_job' };
-  const job = parseJob(manifest.text);
+  const job = parseJob(manifest.text as string);
   if (!job) return { kind: 'refuse', reason: 'bad_job' };
   if (job.machine !== config.machine) return { kind: 'silent', reason: 'other_machine', job };
   if (state.jobs[job.job]) return { kind: 'silent', reason: 'duplicate', job };

@@ -317,6 +317,21 @@ describe('listen check roster', () => {
     expect(text).toMatch(/stranger may send to the inbox but is not an issuer.*R1/);
   });
 
+  it('names every agent that can start jobs while any_agent is on', () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const lines = rosterReport('inbox', [
+      entry(SELF, 'other'), entry(ISSUER, 'codex'), entry('grok', 'other'), entry('helper', 'claude_code'),
+      entry('reader', 'other', false), { ...entry('gone', 'other'), status: 'revoked' },
+    ], SELF, baseConfig({ any_agent }));
+    const text = lines.join('\n');
+    expect(text).toMatch(/grok can start jobs because any_agent\.allowed is on.*R10/);
+    expect(text).toMatch(/grok may be a hosted connector.*R1a/);
+    expect(text).toMatch(/helper can start jobs because any_agent\.allowed is on/);
+    expect(text).toMatch(/helper is a coding agent.*R3/);
+    expect(text).toMatch(/trusted issuer mac/);
+    expect(text).not.toMatch(/reader can start jobs|gone can start jobs|is not an issuer/);
+  });
+
   it('does not warn about a writer that cannot send', () => {
     const lines = rosterReport('inbox', [entry('reader', 'other', false)], SELF, baseConfig());
     expect(lines.join('\n')).not.toContain('Warning');

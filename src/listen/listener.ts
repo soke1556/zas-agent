@@ -13,7 +13,7 @@ import {
 } from './runner.js';
 import { prune, type BlockedProject, type JobRecord, type ListenState } from './state.js';
 import {
-  assessJob, assessRow, countRate, grantLive, HOUR_MS, OWNER_ISSUER, unmodified, type Issuer,
+  assessJob, assessRow, countRate, grantLive, HOUR_MS, looksLikeJob, OWNER_ISSUER, unmodified, type Issuer,
 } from './trust.js';
 
 export const OVERLAP_MS = 2 * 60 * 1000;
@@ -243,6 +243,12 @@ export class Listener {
     const verdict = assessRow(row, this.deps.config, this.deps.zas.ownerUid, this.deps.zas.selfUid);
     if (verdict.kind === 'ignore') { this.ignore(row, verdict.reason); return; }
     const issuer = verdict.issuer;
+    // An ordinary note from a trusted writer is not a job. It earns no reply
+    // and does not count toward the hourly limit, so a channel that people
+    // also use for other things stays quiet. A row that does not open is
+    // still answered below, after the limit.
+    const manifest = this.deps.zas.open(row);
+    if (manifest && !looksLikeJob(manifest)) { this.ignore(row, 'not_a_job'); return; }
     const rate = countRate(this.state, issuer.id, this.deps.config.max_jobs_per_hour, now);
     if (!rate.allowed) {
       this.deps.log('rate_limited', { row: row.id, issuer: issuer.id });
@@ -253,7 +259,6 @@ export class Listener {
       return;
     }
     if (!unmodified(row)) { this.refuseRow(row, 'edited'); return; }
-    const manifest = this.deps.zas.open(row);
     if (!manifest) { this.refuseRow(row, 'bad_job'); return; }
     const outcome = assessJob(manifest, issuer, this.deps.config, this.state, now);
     if (outcome.kind === 'silent') {
@@ -284,7 +289,7 @@ export class Listener {
     this.state.jobs[job.job] = {
       phase: 'received', row: row.id, op: job.op, issuer: issuer.id, conversation: job.conversation,
       workflow: job.workflow, provider: job.provider, project: job.project, at: now,
-      prompt: job.prompt, deadline: outcome.deadline,
+      prompt: job.prompt, deadline: outcome.deadline, config: this.deps.configHash,
     };
     const busy = this.running.size >= this.deps.config.max_concurrent
       || this.conversationRunning(job.conversation)
@@ -328,7 +333,10 @@ export class Listener {
         continue;
       }
       if (this.channelProblems.length > 0) break;
-      if (this.deps.currentConfigHash() !== this.deps.configHash) {
+      // The scope was checked when the job was accepted. A job that waited
+      // through a stop, an edit of the config and a new start would run
+      // under rules nobody checked it against, so it is refused.
+      if (this.deps.currentConfigHash() !== this.deps.configHash || record.config !== this.deps.configHash) {
         this.finish(id, record, 'refused', { reason: 'config_changed' });
         continue;
       }

@@ -83,6 +83,11 @@ A job runs only if every check below passes. Each check fails closed.
    either:
    - the row's `agent` is a uid in `issuers`, and it is not this listener's
      own uid; or
+   - (0.13.3) the row's `agent` is any other uid that is not this listener's
+     own, and `any_agent.allowed` is true. Default: false. The server sets
+     `agent` and `sender`, so this is an agent of the same account. Check 13
+     then decides: the agent's own grant on the inbox must be active with
+     send. See R10; or
    - the row has no `agent` (a person's own device) and
      `owner_devices.allowed` is true. Default: false.
 5. **Never modified.** The row's raw `createTime` string equals its raw
@@ -92,6 +97,25 @@ A job runs only if every check below passes. Each check fails closed.
    text note, has a sealed `created_at` in strict ISO 8601 form, its title is
    exactly `zas-job`, and its text is one JSON object that passes the strict
    schema in section 4 (unknown fields refused).
+   Since 0.13.3 a text note with no title (absent, empty or only spaces) is
+   also a job note when it comes from a person's own device and its text
+   starts with `{` and contains `zas_job`. A person who pastes a job in the
+   app cannot set the title in the same write: the app saves it as a later
+   change, which check 5 refuses. The text still has to pass the same strict
+   schema. An agent sets the title in the same write, so for an agent the
+   title stays required: it is the mark that the note is meant as a job, and
+   a JSON text that a coding agent only passed on (R3) is not one. Such a
+   note from an agent, and a title that differs from `zas-job` only by
+   capitals or outer spaces, is refused with `bad_job`. With
+   `owner_devices.allowed`, a pasted text is a job without a second step by
+   the person; R6 covers this.
+   A note that opens and is neither form (another title, another kind, other
+   text) is **not a job**: it gets no reply, it is counted under `not_a_job`
+   in `listen status`, and it does not reach checks 5 and 12. The listener
+   decides this right after check 4, so an ordinary note that was edited is
+   not answered with `edited` and does not use the hourly limit. Before
+   0.13.3 every such note from a trusted writer was answered with
+   `refused: bad_job`, which filled a shared channel with refusals.
 7. **For this machine.** `machine` equals the local `machine` alias. A job for
    another machine is skipped without a reply, so two listeners can share one
    inbox.
@@ -110,8 +134,11 @@ A job runs only if every check below passes. Each check fails closed.
     name, created by the same issuer, with the same provider and project. A
     `new` with a name that exists is refused.
 12. **Rate.** At most `max_jobs_per_hour` rows per issuer per hour (default
-    30). The count is taken right after check 4, so every row from that
-    issuer counts (also rows that later fail, and rows for another machine).
+    30). The count is taken right after check 4, so every job note from
+    that issuer counts (also notes that later fail, notes for another
+    machine, and rows that do not open). A note that is not a job (check 6)
+    does not count. With `any_agent`, each agent has its own count under its
+    own uid.
     This stops a trusted issuer from flooding the results channel with
     refusals. Past the limit, one `refused: rate_limited` note per hour, then
     silence.
@@ -133,7 +160,8 @@ What the listener answers depends on who sent the row:
   `listen status`. This keeps it from being a reply oracle.
 - Rows from a trusted issuer that fail a later check: one result note with
   status `refused` and a reason code. The prompt is never echoed. Check 7
-  (another machine) and check 10 (duplicate) get no reply.
+  (another machine) and check 10 (duplicate) get no reply, and neither does
+  a note that is not a job (check 6).
 
 ## 4. Job and result format
 
@@ -222,6 +250,24 @@ The config parser gives a warning for each switch that is on, so
 `listen check` and the listener's start both show it. Every other check stays
 as it is: the owner, no organization, no other member, the issuer list, and
 the rule that drops a note from the listener's own agent. See R9.
+
+**Any agent (0.13.3).** An optional block, off when left out, with the same
+fields as `owner_devices`:
+
+```json
+"any_agent": { "allowed": true, "projects": ["demo"], "providers": ["claude"],
+               "ops": ["new", "resume"], "allow_write": false }
+```
+
+With `allowed: true`, an agent of the account that is not in `issuers` is an
+issuer with this one scope. Its issuer id is its agent uid, so the rate
+limit, the conversation owner and the grant checks work per agent, as for a
+listed issuer. A listed agent keeps its own entry. The parser warns when the
+block is on, and again when `allow_write` is on in it. `listen check` then
+names every agent in the inbox that is active and may send, with the same
+coding-agent and hosted-connector notes as for a listed issuer. The reason to
+have it: a person who connects a new agent should not have to find its uid
+and edit a local file; the Send grant they give in Zas is the decision.
 
 ```json
 {
@@ -585,7 +631,12 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
   jobs. Upstream change to remove it: a Codex sandbox mode that limits reads
   to the project, or a separate OS account for the listener.
 - **R6. The person's own device as issuer** (`owner_devices.allowed`) trusts
-  every device signed in to the account. Off by default.
+  every device signed in to the account. Off by default. Since 0.13.3 a note
+  with no title can be a job, so whatever such a device sends to the inbox
+  as a note that starts with `{` and names `zas_job` is read as one (for
+  example a "paste and send" of a clipboard that someone else filled). It
+  still has to pass the whole schema, name this machine and stay inside the
+  `owner_devices` scope.
 - **R7. Write modes can change the project.** `acceptEdits` and
   `workspace-write` can change project files that later run in the person's
   own tools (build scripts, test files). The guarded files in section 8
@@ -610,6 +661,25 @@ Reason codes: `bad_job`, `not_for_issuer` (scope), `write_not_allowed`,
   modes only for projects you review before you run them.
 - **R8. Interrupted output.** After a crash in `running`, a Claude Code
   conversation may hold half a turn. The next `resume` continues from it.
+- **R10. Any agent as issuer** (`any_agent.allowed`). The set of issuers is
+  then not in the local file. It is the set of the account's agents with an
+  active Send grant on the inbox, and that set lives on the server. So (a)
+  an agent connected later, with Send on the inbox, can start jobs with no
+  local change; (b) the Zas service, which could already forge a note as a
+  hosted connector (R1a), could also add an agent or a grant; with a local
+  list of non-hosted issuers it could not start a job. What still holds: the
+  job runs only in the projects, providers, ops and modes of the one shared
+  scope; the strict schema; the machine name; freshness; once-only; the
+  per-agent hourly limit; the own-note rule; full-access modes stay refused.
+  A job that waits in the queue carries the hash of the config that
+  accepted it and is refused (`config_changed`) when it would be launched
+  under another one, so turning the switch off and starting again also stops
+  what was queued.
+  Off by default; it warns when on; `listen check` names the agents (the
+  first 100 of the channel) and does not check that they can read the
+  results. Keep
+  `allow_write` off in it, and do not combine it with Codex unless every
+  such agent may read what the account can read (R5).
 - **R9. Simple mode widens what a job can reach.** With
   `allow_other_channels`, a job that reads the agent's keys can read and send
   in every channel that agent reaches, not only the two of listen mode. With
@@ -624,7 +694,9 @@ Routine tests are offline, with fake Zas rows and fake CLI adapters:
 - Trust: plain-metadata refusals, unlisted agent, own uid, wrong sender,
   person device off and on, revoked grant at accept, at launch and during the
   run (job killed), missing grant row, `send: false`, edited row (PATCH and
-  overwrite), wrong title, bad JSON, unknown field, missing sealed
+  overwrite), another title or a file (no reply), a job with no title, a
+  pasted job with a mistake, an unlisted agent with `any_agent` on (scope,
+  grant, own limit, own conversations), bad JSON, unknown field, missing sealed
   `created_at`, wrong machine (no reply), scope refusals, write mode without
   `allow_write`, expired by `expires_at`, expired by age, future `created_at`,
   duplicate row, duplicate job id, resume of another issuer's conversation,

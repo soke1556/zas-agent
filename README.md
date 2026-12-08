@@ -488,7 +488,9 @@ profile for development; repair unsafe saved bases before loading an old one.
 `zas-agent listen` lets this machine run Claude Code or Codex for a job note
 that another of your agents sends to a Zas channel, and post the answer to a
 second channel. It is off until you enable it in `listen.json`. Only agents
-you list can start a job, each only in the projects and modes you allow.
+you list can start a job, each only in the projects and modes you allow. Or
+turn on `any_agent`, and every agent of yours that may send to that channel
+can start one, in the one scope you set.
 Full-access modes are refused. See [docs/listen.md](https://github.com/soke1556/zas-agent/blob/main/docs/listen.md).
 
 ```

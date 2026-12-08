@@ -531,6 +531,160 @@ describe('listener', () => {
     expect(h.calls).toHaveLength(0);
   });
 
+  it('runs a job from an unlisted agent only while any_agent is on', async () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ any_agent }));
+    h.zas.grants.set('grok-agent-0001', { status: 'active', send: true });
+    const mine = job();
+    h.send(mine, { agent: 'grok-agent-0001' });
+    const tooMuch = job({ provider: 'codex' });
+    h.send(tooMuch, { agent: 'grok-agent-0001' });
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.statuses(mine.job)).toEqual(['received', 'running']);
+    expect(h.zas.results().find((r) => r.job === tooMuch.job)).toMatchObject({ status: 'refused', reason: 'not_for_issuer' });
+    expect(h.state.jobs[mine.job].issuer).toBe('grok-agent-0001');
+  });
+
+  it('refuses an unlisted agent with no Send grant, also while any_agent is on', async () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ any_agent }));
+    h.send(job(), { agent: 'no-grant-agent' });
+    h.zas.grants.set('reader-agent-01', { status: 'active', send: false });
+    h.send(job(), { agent: 'reader-agent-01' });
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.results().map((r) => r.reason)).toEqual(['grant_inactive', 'grant_inactive']);
+  });
+
+  it('kills the job of an unlisted agent when its grant goes away', async () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ any_agent }));
+    h.zas.grants.set('grok-agent-0001', { status: 'active', send: true });
+    const j = job();
+    h.send(j, { agent: 'grok-agent-0001' });
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    h.zas.grants.set('grok-agent-0001', { status: 'revoked', send: true });
+    await h.listener.tick();
+    await h.settle();
+    await h.listener.flush();
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'failed', reason: 'grant_inactive', job: j.job });
+    expect(h.logs.map(([event]) => event)).toContain('grant_lost_during_run');
+  });
+
+  it('refuses a queued job of an unlisted agent whose grant went away before its turn', async () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ any_agent, max_concurrent: 1 }));
+    h.zas.grants.set('grok-agent-0001', { status: 'active', send: true });
+    h.send(job());
+    const queued = job();
+    h.send(queued, { agent: 'grok-agent-0001' });
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    h.zas.grants.set('grok-agent-0001', null);
+    h.calls[0].finish(claudeDone('x'));
+    await h.settle();
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.zas.results().find((r) => r.job === queued.job && r.status === 'refused')).toMatchObject({ reason: 'grant_inactive' });
+  });
+
+  it('refuses a job with no title from an unlisted agent', async () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ any_agent }));
+    h.zas.grants.set('grok-agent-0001', { status: 'active', send: true });
+    h.zas.rows.push(row(sealed(job(), T0, { title: '' }), { agent: 'grok-agent-0001' }));
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.results().map((r) => r.reason)).toEqual(['bad_job']);
+  });
+
+  it('does not run a queued job after a restart under another config', async () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ any_agent, max_concurrent: 1 }));
+    h.zas.grants.set('grok-agent-0001', { status: 'active', send: true });
+    h.send(job());
+    const queued = job();
+    h.send(queued, { agent: 'grok-agent-0001' });
+    await h.listener.tick();
+    expect(h.state.jobs[queued.job].phase).toBe('received');
+    // The person stops the listener, turns any_agent off and starts again.
+    h.state = JSON.parse(h.saved[h.saved.length - 1]) as ListenState;
+    h.config = baseConfig({ max_concurrent: 1 });
+    const fresh = h.make();
+    (fresh as unknown as { deps: ListenerDeps }).deps.configHash = 'h2';
+    h.hash = 'h2';
+    h.listener = fresh;
+    h.listener.recover();
+    await h.listener.tick();
+    await h.settle();
+    expect(h.calls).toHaveLength(1);
+    expect(h.zas.results().find((r) => r.job === queued.job && r.status === 'refused')).toMatchObject({ reason: 'config_changed' });
+  });
+
+  it('gives each unlisted agent its own hourly limit and its own conversations', async () => {
+    const any_agent = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const, 'resume' as const], allow_write: false };
+    const h = new Harness(baseConfig({ any_agent, max_jobs_per_hour: 1, max_concurrent: 8 }));
+    h.zas.grants.set('agent-one-0001', { status: 'active', send: true });
+    h.zas.grants.set('agent-two-0001', { status: 'active', send: true });
+    const first = job();
+    h.send(first, { agent: 'agent-one-0001' });
+    h.send(job(), { agent: 'agent-one-0001' });
+    h.send(job(), { agent: 'agent-two-0001' });
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(2);
+    expect(h.zas.results().filter((r) => r.reason === 'rate_limited')).toHaveLength(1);
+    h.calls[0].finish(claudeDone('ok'));
+    await h.settle();
+    h.now += 3_600_000;
+    const steal = job({ op: 'resume', conversation: first.conversation, expires_at: new Date(h.now + 3_600_000).toISOString() });
+    h.send(steal, { agent: 'agent-two-0001' });
+    await h.listener.tick();
+    expect(h.zas.results().find((r) => r.job === steal.job)).toMatchObject({ status: 'refused', reason: 'not_your_conversation' });
+  });
+
+  it('runs a job a person pasted with no title', async () => {
+    const owner_devices = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ owner_devices }));
+    const j = job();
+    h.zas.rows.push(row(sealed(JSON.stringify(j, null, 2), T0, { title: '' }), { agent: undefined }));
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.statuses(j.job)).toEqual(['received', 'running']);
+  });
+
+  it('refuses a pasted job whose title was set later, which changes the row', async () => {
+    const owner_devices = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const], allow_write: false };
+    const h = new Harness(baseConfig({ owner_devices }));
+    h.zas.rows.push(row(sealed(job()), { agent: undefined, updateTime: '2026-12-07T12:00:09.000000Z' }));
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.results().map((r) => r.reason)).toEqual(['edited']);
+  });
+
+  it('leaves ordinary notes alone: no reply, and no count toward the hourly limit', async () => {
+    const h = new Harness(baseConfig({ max_jobs_per_hour: 1 }));
+    for (let i = 0; i < 5; i += 1) h.zas.rows.push(row(sealed(`Note ${i}`, T0, { title: '' })));
+    h.zas.rows.push(row(sealed('Edited later', T0, { title: 'Plan' }), { updateTime: '2026-12-07T12:00:09.000000Z' }));
+    h.zas.rows.push(row(sealed(job(), T0, { kind: 'file' })));
+    await h.listener.tick();
+    expect(h.zas.posted).toHaveLength(0);
+    expect(h.state.ignored.not_a_job).toBe(7);
+    const j = job();
+    h.send(j);
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.statuses(j.job)).toEqual(['received', 'running']);
+  });
+
+  it('still answers a row that does not open', async () => {
+    const h = new Harness();
+    h.zas.rows.push(row(undefined));
+    await h.listener.tick();
+    expect(h.zas.results().map((r) => r.reason)).toEqual(['bad_job']);
+  });
+
   it('stays silent for another machine', async () => {
     const h = new Harness();
     h.send(job({ machine: 'mac' }));

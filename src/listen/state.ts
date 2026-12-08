@@ -51,6 +51,9 @@ export interface JobRecord {
   /** Kept only while a job waits; dropped once it runs. */
   prompt?: string;
   deadline?: number;
+  /** The hash of the config that accepted the job. A job that waits is
+   *  launched only under that same config, also after a restart. */
+  config?: string;
   /** The real folder of a write job, from its launch until its guarded files
    *  were checked. A job found open with this field blocks the folder. */
   guarded?: string;
