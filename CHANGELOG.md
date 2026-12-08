@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-07
+
+### Added
+
+- Listen mode: `any_agent` in `listen.json`. With `"allowed": true`, every
+  agent of your account that has a Send grant on the inbox can start jobs, in
+  one shared scope. You no longer need each agent's id in `issuers`: the
+  channel's grants are the list. Off by default. `listen check` names every
+  agent that can start a job.
+- Listen mode: a job you paste by hand needs no title. A note with no title
+  from your own device is a job when its text starts with `{` and names
+  `zas_job`. An agent still sets the title `zas-job`.
+
+### Changed
+
+- Listen mode: a note that is not a job (another title, a file, plain text)
+  gets no answer and does not count toward the hourly limit. Before, each one
+  from a trusted writer was answered with `refused: bad_job`.
+
+### Fixed
+
+- Listen mode: a job that waited in the queue could run after you stopped the
+  listener, changed `listen.json` and started it again. It is now refused
+  with `config_changed`.
+
 ## [0.13.2] - 2026-12-07
 
 ### Fixed
@@ -457,7 +482,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two separate identities that cannot read each other's keys.
 - Install snippets for Claude Code and Codex, printed by `zas-agent pair`.
 
-[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.13.2...HEAD
+[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.13.3...HEAD
+[0.13.3]: https://github.com/soke1556/zas-agent/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/soke1556/zas-agent/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/soke1556/zas-agent/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/soke1556/zas-agent/compare/v0.12.1...v0.13.0

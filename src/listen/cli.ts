@@ -238,6 +238,17 @@ export function rosterReport(
       lines.push(`${which}: ${who}${label ? `: issuer ${label}, reads results` : ''}`);
       continue;
     }
+    if (label === undefined && config.any_agent.allowed && entry.send && entry.status === 'active') {
+      const name = entry.name || entry.uid;
+      lines.push(`${which}: ${who}: can start jobs (any_agent)`);
+      lines.push(`Warning: ${name} can start jobs because any_agent.allowed is on. Remove it from the inbox if it must not (R10).`);
+      if (entry.kind === 'claude_code' || entry.kind === 'codex') {
+        lines.push(`Warning: ${name} is a coding agent. A job it sends can come from content it read (R3).`);
+      } else if (entry.kind !== '') {
+        lines.push(`Note: ${name} may be a hosted connector. Then the Zas service holds its keys and can send jobs as it (R1a).`);
+      }
+      continue;
+    }
     if (label === undefined) {
       lines.push(`${which}: ${who}: other writer, its notes are ignored`);
       if (entry.send && entry.status === 'active') {
@@ -380,6 +391,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
   for (const w of warnings) log(`Warning: ${w}`);
   const codexIssuers = config.issuers.filter((i) => i.providers.includes('codex')).map((i) => i.label);
   if (config.owner_devices.allowed && config.owner_devices.providers.includes('codex')) codexIssuers.push('owner devices');
+  if (config.any_agent.allowed && config.any_agent.providers.includes('codex')) codexIssuers.push('any agent');
   if (config.providers.codex && codexIssuers.length > 0) {
     log(`Warning: Codex jobs (from ${codexIssuers.join(', ')}) can read any file your account can read, even in read-only.`);
     log('That includes this profile folder, other Zas profiles and your keys. A job can send what it reads back in its result.');
@@ -395,7 +407,7 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
   if (sub === 'check') {
     log(`Config is valid. Machine "${config.machine}", inbox "${config.inbox}", results "${config.results}".`);
     log(`Listen mode is ${config.enabled ? 'ENABLED' : 'disabled'}.`);
-    log(`Issuers: ${config.issuers.length ? config.issuers.map((i) => `${i.label} (${i.agent_uid})`).join(', ') : 'none'}; owner devices ${config.owner_devices.allowed ? 'allowed' : 'not allowed'}.`);
+    log(`Issuers: ${config.issuers.length ? config.issuers.map((i) => `${i.label} (${i.agent_uid})`).join(', ') : 'none'}; owner devices ${config.owner_devices.allowed ? 'allowed' : 'not allowed'}; any agent ${config.any_agent.allowed ? 'ALLOWED' : 'not allowed'}.`);
     const zas = new ServerZas(identity, new ZasClient(identity), profile, channelNames(config));
     try {
       const problems = await zas.checkChannels();

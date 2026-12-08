@@ -35,6 +35,7 @@ export function baseConfig(over: Partial<ListenConfig> = {}): ListenConfig {
     max_result_chars: 4000,
     max_jobs_per_hour: 30,
     owner_devices: { allowed: false, projects: [], providers: [], ops: [], allow_write: false },
+    any_agent: { allowed: false, projects: [], providers: [], ops: [], allow_write: false },
     issuers: [
       { agent_uid: ISSUER, label: 'mac', projects: ['demo', 'rw'], providers: ['claude', 'codex'], ops: ['new', 'resume'], allow_write: false },
       { agent_uid: OTHER, label: 'other', projects: ['demo'], providers: ['claude', 'codex'], ops: ['new', 'resume'], allow_write: false },

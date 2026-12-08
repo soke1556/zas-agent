@@ -48,6 +48,41 @@ in it, and a job runs only for an agent in `issuers` (or for your own devices
 when `owner_devices.allowed` is true). In a channel that hosted connectors
 can send to, list only the agents you want as issuers.
 
+## Any agent of yours
+
+By default you name each agent that may start a job, in `issuers`. To let
+every agent of your account start jobs, turn on `any_agent`:
+
+```json
+"any_agent": {
+  "allowed": true,
+  "projects": ["demo"],
+  "providers": ["claude"],
+  "ops": ["new", "resume"],
+  "allow_write": false
+}
+```
+
+- The inbox channel is then the list. An agent can start a job only while it
+  has a Send grant on the inbox. To stop an agent, remove it from the inbox
+  in Zas, or take its Send right away. A job of that agent that is running
+  is then stopped.
+- This covers agents you connect later too, and hosted connectors such as
+  ChatGPT, Claude or Grok. Zas holds the keys of a hosted connector, so Zas
+  could send a job as that connector.
+- All these agents share the one scope you write here. An agent in `issuers`
+  keeps its own scope.
+- Each agent has its own hourly limit and its own conversations. One agent
+  cannot resume the conversation of another.
+- Only agents of your own account count. The listener's own agent never
+  starts a job.
+
+`any_agent` is off unless you write it. When it is on, `listen check` and the
+listener's start give a warning, and `listen check` names every agent that can
+start a job at that moment. Read that list before you enable listen mode.
+Keep `allow_write` off here unless you trust every agent that can send to the
+inbox.
+
 ## Set up
 
 1. Write the config. It starts disabled:
@@ -144,7 +179,10 @@ can send to, list only the agents you want as issuers.
    channels. It lists the agents in both channels and says which ones are
    issuers. It warns about an agent that may send to the inbox but is not an
    issuer, an issuer that is a coding agent, an issuer that may be a hosted
-   connector, and an issuer that cannot read the results.
+   connector, and a listed issuer that cannot read the results. With
+   `any_agent` on, it names each agent that can start a job (it reads up to
+   100 agents of the channel). It does not check that such an agent can read
+   the results; give it Read on the results channel yourself.
 
 4. Run it in the foreground to try it:
 
@@ -182,6 +220,35 @@ JSON object, and every field is required:
   same `conversation` name, provider and project.
 - A `job` id runs at most once.
 - An unknown field is refused, not ignored.
+
+### Paste a job by hand
+
+You can send a job from the Zas app on your own device. This needs
+`owner_devices.allowed: true`.
+
+1. Paste the JSON object as the text of a new note.
+2. Leave the title empty.
+3. Send it.
+
+A note with no title is a job when it comes from your own device and its
+text starts with `{` and names `zas_job`. An agent must set the title
+`zas-job`; a job from an agent with no title is refused. Do not add the title
+`zas-job` in the app: the app saves the title
+as a change after the note exists, and the listener refuses a note that
+changed (`edited`). Do not edit the note after you send it, for the same
+reason. To correct a job, send a new note with a new `job` id.
+
+### Other notes in the inbox
+
+A note that is not a job gets no answer and does not count toward the hourly
+limit. So you can keep other notes and files in the same channel. A note that
+looks like a job but has a mistake in it is refused with `bad_job`, so you
+know it did not run. This covers a title such as `Zas-Job`, and a pasted text
+that is not valid JSON.
+
+A job that waits in the queue runs only under the config that accepted it.
+If you stop the listener, change `listen.json` and start it again, a job that
+still waited is refused with `config_changed`. Send it again.
 
 The answers go to the results channel as notes titled `zas-job-result`:
 `received`, `running`, then `done`, `failed`, `refused` or `interrupted`. A
