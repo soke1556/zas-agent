@@ -1,13 +1,48 @@
 # Listen mode
 
 Listen mode lets one of your machines run Claude Code or Codex for a job note
-that another of your agents sends to a Zas channel. A typical use: the coding
+that you or one of your agents sends to a Zas channel. The note can be plain
+words (`@job run the tests`) or JSON. A typical use: the coding
 agent on your Mac asks the Windows machine to run a task there, and reads the
 answer from a second channel.
 
 It is off by default. It does nothing until you write `"enabled": true` in
 its config file. The design and the security review are in
 [specs/2026-12-07-listen-mode.md](specs/2026-12-07-listen-mode.md).
+
+## Your first job
+
+When the listener runs (see [Set up](#set-up)), you can send a job in three
+ways. `zas-agent listen example` prints all three with your own machine,
+channel and project names.
+
+1. **In plain words, from the Zas app.** Write a note in the inbox channel.
+   Leave the title empty. Start with `@job`:
+
+   ```
+   @job say hello and tell me which folder you are in
+   ```
+
+   This needs `owner_devices.allowed: true`.
+
+2. **From ChatGPT, Claude or Grok**, with Zas connected. Say:
+
+   > List my Zas channels. Then send a note to the channel "Jobs" with the
+   > title "zas-job" and this text: say hello and tell me which folder you
+   > are in
+
+   In Claude Code or Codex, ask: "run this on win-box with Zas: say hello".
+   They have the tool `zas_run_job` for this. Both need `any_agent` or an
+   entry in `issuers`.
+
+3. **As JSON**, for scripts and workflows. See [A JSON job](#a-json-job).
+
+The answer arrives as a note in the results channel.
+
+When it starts, the listener posts one note about itself in the results
+channel, with the title `zas-listener`. The note shows these samples with your
+names. Send `@job help` to get it again. The listener posts it again after
+four days and when its config or version changes.
 
 ## What you need
 
@@ -196,10 +231,81 @@ inbox.
 `zas-agent listen status --profile <name>` shows the last poll, open jobs and
 notes that wait to be sent.
 
-## A job note
+## A job in plain words
 
-The issuer sends a note with the title `zas-job` to the inbox. Its text is one
-JSON object, and every field is required:
+A plain note is the short way to send a job. The listener reads it with fixed
+rules. No model reads it, so the same note always gives the same job.
+
+```
+@job say hello
+@job demo: run the tests and tell me what fails
+@job demo codex: run the tests
+@job continue: now explain the first failure
+@win-box demo: run the tests
+@job help
+```
+
+- **Who it is for.** `@job` is for every listener on the channel. `@win-box`
+  is for the machine with that name only. Capitals do not matter.
+- **From your own device:** leave the title empty and start with `@job` or
+  `@<machine>`. A note that does not start so is an ordinary note.
+- **From an agent:** the agent sets the title `zas-job`. Then the `@` part is
+  optional. A note from an agent with no title is refused.
+- **The part before the first colon** is optional. It can name a project, a
+  provider (`claude` or `codex`) and `continue`, in any order. The listener
+  uses it only when it knows every word there. In `@job fix this: the build
+  fails`, "fix this" is not a project, so the whole text is the task.
+- **No project named:** the listener uses your only project. If you may use
+  more than one, it asks which, and lists them.
+- **No provider named:** the listener uses the first one the project allows.
+  Claude Code comes first.
+- **`continue`** goes on with your newest conversation. `resume`, `continuar`
+  and `seguir` do the same. With a project or a provider, it goes on with the
+  newest conversation of that project or provider.
+- A text that starts with `{` is always read as a JSON job.
+
+A plain job passes every check that a JSON job passes: who sent it, the
+project, the provider, write mode, age and the hourly limit. Its job id is
+`note-<item id>`.
+
+The answer to a plain job is in plain words too: one note when the job is
+taken, and one with the result. Both have the title `zas-job-result`. The last
+line has the job id in brackets. The language is the one of the listening
+machine: English, Spanish or Portuguese. To choose it, set `"language"` to
+`"en"`, `"es"` or `"pt"` in `listen.json`.
+
+If your own devices may not send jobs and you write `@job ...`, the listener
+tells you so, once an hour at most.
+
+## Send a job from a coding agent
+
+Claude Code, Codex and every other client of this MCP server get three tools:
+
+| Tool | What it does |
+| --- | --- |
+| `zas_list_listeners` | Lists the computers that listen on a channel, with their projects. It reads the `zas-listener` notes. |
+| `zas_run_job` | Sends a task in plain words to a listener and waits up to 50 seconds for the answer. Machine and project are optional when there is only one. |
+| `zas_job_result` | Reads the answer to a job that still ran when `zas_run_job` returned. |
+
+The sending agent needs Read and Send on the channel, and the listener must
+accept it (`any_agent` or `issuers`). The tools send a JSON job. A listener
+never runs its own notes, so the sender must be another agent or profile than
+the listener.
+
+The tools trust a note only by its sender, which the Zas server records:
+
+- A `zas-listener` note counts only when the agent it names sent it.
+- An answer counts only when the listener that got the job sent it.
+- When two agents post a `zas-listener` note for one machine name, no job goes
+  to that name.
+- When the listener reads jobs in another channel, the tool sends there only
+  when you name that channel in `inbox`.
+
+## A JSON job
+
+Use JSON when a script or a workflow sends the job and you want to set every
+field. The issuer sends a note with the title `zas-job` to the inbox. Its text
+is one JSON object, and every field is required:
 
 ```json
 {
@@ -243,15 +349,16 @@ reason. To correct a job, send a new note with a new `job` id.
 A note that is not a job gets no answer and does not count toward the hourly
 limit. So you can keep other notes and files in the same channel. A note that
 looks like a job but has a mistake in it is refused with `bad_job`, so you
-know it did not run. This covers a title such as `Zas-Job`, and a pasted text
+know it did not run. The answer has a `hint` that names the field or the rule,
+never a value from the note. This covers a title such as `Zas-Job`, and a pasted text
 that is not valid JSON.
 
 A job that waits in the queue runs only under the config that accepted it.
 If you stop the listener, change `listen.json` and start it again, a job that
 still waited is refused with `config_changed`. Send it again.
 
-The answers go to the results channel as notes titled `zas-job-result`:
-`received`, `running`, then `done`, `failed`, `refused` or `interrupted`. A
+The answers to a JSON job go to the results channel as notes titled
+`zas-job-result`, each one JSON: `received`, `running`, then `done`, `failed`, `refused` or `interrupted`. A
 `done` note has the CLI's answer in `result`. A refusal has a `reason`.
 
 ## Run it in the background

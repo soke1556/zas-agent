@@ -242,22 +242,22 @@ describe('trust: the sealed job (checks 6 to 11)', () => {
   });
 
   it('refuses a job with no title from an agent: an agent sets the title', () => {
-    expect(assessJob(sealed(job(), T0, { title: '' }), issuer, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
-    expect(assessJob(sealed(job(), T0, { title: undefined }), issuer, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+    expect(assessJob(sealed(job(), T0, { title: '' }), issuer, config, state(), T0)).toMatchObject({ kind: 'refuse', reason: 'bad_job' });
+    expect(assessJob(sealed(job(), T0, { title: undefined }), issuer, config, state(), T0)).toMatchObject({ kind: 'refuse', reason: 'bad_job' });
   });
 
   it('refuses a title that is nearly right, so the sender is told', () => {
     for (const title of ['zas-job ', 'Zas-Job', ' ZAS-JOB']) {
-      expect(assessJob(sealed(job(), T0, { title }), issuer, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
-      expect(assessJob(sealed(job(), T0, { title }), person, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+      expect(assessJob(sealed(job(), T0, { title }), issuer, config, state(), T0)).toMatchObject({ kind: 'refuse', reason: 'bad_job' });
+      expect(assessJob(sealed(job(), T0, { title }), person, config, state(), T0)).toMatchObject({ kind: 'refuse', reason: 'bad_job' });
     }
   });
 
   it('refuses a pasted job with a mistake in it, so the person is told', () => {
     const broken = JSON.stringify(job()).replace('"zas_job":1', '\u201czas_job\u201d:1');
-    expect(assessJob(sealed(broken, T0, { title: '' }), person, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+    expect(assessJob(sealed(broken, T0, { title: '' }), person, config, state(), T0)).toMatchObject({ kind: 'refuse', reason: 'bad_job' });
     const extra = JSON.stringify({ ...job(), note: 'hi' });
-    expect(assessJob(sealed(extra, T0, { title: '' }), person, config, state(), T0)).toEqual({ kind: 'refuse', reason: 'bad_job' });
+    expect(assessJob(sealed(extra, T0, { title: '' }), person, config, state(), T0)).toMatchObject({ kind: 'refuse', reason: 'bad_job' });
   });
 
   it.each([

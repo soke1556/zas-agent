@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-08
+
+### Added
+
+- Listen mode: a job in plain words. From the Zas app, write a note that
+  starts with `@job` (every listener) or `@<machine>`, then the task:
+  `@job demo: run the tests`. An agent sends the same text in a note with the
+  title `zas-job`. Fixed rules read the note, never a model. The part before
+  the first colon can name a project, a provider and `continue`. A plain job
+  passes every check a JSON job passes. JSON jobs work as before.
+- Listen mode: the answer to a plain job is in plain words, in English,
+  Spanish or Portuguese. `language` in `listen.json` chooses; the default is
+  the machine's language.
+- Listen mode: the listener posts one note about itself (title
+  `zas-listener`) with samples that use your machine, channel and project
+  names. `@job help` asks for it again.
+- `zas-agent listen example` prints three ways to send a first job: plain
+  words, a chat assistant, and JSON.
+- Three tools: `zas_list_listeners`, `zas_run_job` and `zas_job_result`. A
+  coding agent can run a task on another of your computers and read the
+  answer. The tools take a listener's note and a job's answer only from the
+  agent that the Zas server recorded as the sender.
+- `zas_list_items` gives `agent`: the uid of the agent that sent an item.
+- Listen mode: a refused JSON job has a `hint` that names the field or the
+  rule that is wrong, never a value from the note.
+
+### Changed
+
+- Listen mode: when your own devices may not send jobs and you write
+  `@job ...`, the listener tells you so, once an hour at most. Before, it
+  stayed silent.
+
 ## [0.13.3] - 2026-12-07
 
 ### Added
@@ -482,7 +514,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two separate identities that cannot read each other's keys.
 - Install snippets for Claude Code and Codex, printed by `zas-agent pair`.
 
-[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.13.3...HEAD
+[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/soke1556/zas-agent/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/soke1556/zas-agent/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/soke1556/zas-agent/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/soke1556/zas-agent/compare/v0.13.0...v0.13.1

@@ -57,6 +57,8 @@ export interface JobRecord {
   /** The real folder of a write job, from its launch until its guarded files
    *  were checked. A job found open with this field blocks the folder. */
   guarded?: string;
+  /** The job came in plain words, so its answers are words too. */
+  plain?: boolean;
 }
 
 export interface ListenState {
@@ -81,6 +83,11 @@ export interface ListenState {
    *  could not scan or put back everything, or a file changed after the job
    *  ended. What a job left there can still run code. */
   blocked: Record<string, BlockedProject>;
+  /** The listener's last note about itself: what it was made from, and when. */
+  card?: { mark: string; at: number };
+  /** The hour in which a person was last told that their devices may not
+   *  send jobs. */
+  owner_off?: number;
 }
 
 /** Keyed by the project's real folder path. */
@@ -95,7 +102,10 @@ export interface BlockedProject {
 export interface OutboxEntry {
   key: string;
   text: string;
-  status: ResultStatus;
+  /** `info` is the listener's own note, not an answer to a job. */
+  status: ResultStatus | 'info';
+  /** The note's title, when it is not the result title. */
+  title?: string;
   /** Sent to the webhook once the note is in Zas. */
   webhook?: Record<string, unknown>;
   tries: number;

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ListenConfig } from '../../src/listen/config.js';
 import { GuardError, type GuardReport } from '../../src/listen/guard.js';
-import { Listener, overlaps, type ListenerDeps } from '../../src/listen/listener.js';
+import { CARD_EVERY_MS, Listener, overlaps, type ListenerDeps } from '../../src/listen/listener.js';
 import type { LaunchSpec, RunOptions, RunOutcome } from '../../src/listen/runner.js';
 import { emptyState, type ListenState } from '../../src/listen/state.js';
+import { parseCard } from '../../src/listen/words.js';
 import { baseConfig, FakeZas, ISSUER, job, OTHER, row, sealed, T0, abs, WIN } from './helpers.js';
 
 interface Call { spec: LaunchSpec; prompt: string; options: RunOptions; finish(o: Partial<RunOutcome>): void }
@@ -24,6 +25,8 @@ class Harness {
   guardFails = false;
   listener: Listener;
   state: ListenState;
+  /** Extra deps for one test: `lang`, `card`. Call `make()` again after a change. */
+  extra: Partial<ListenerDeps> = {};
 
   constructor(public config: ListenConfig = baseConfig(), state?: ListenState) {
     this.state = state ?? emptyState(T0 - 1000);
@@ -68,6 +71,7 @@ class Harness {
       nodePath: abs('node', 'node.exe'),
       env: { PATH: abs('bin'), HOOK_SECRET: 's3cret', ZAS_TOKEN: 'x' },
       uuid: () => `00000000-0000-4000-8000-${String(++this.uuids).padStart(12, '0')}`,
+      ...this.extra,
     };
     return new Listener(deps);
   }
@@ -726,5 +730,158 @@ describe('listener', () => {
     await h.listener.stop();
     await h.listener.flush();
     expect(h.statuses(j.job).at(-1)).toBe('interrupted');
+  });
+});
+
+const mine = { allowed: true, projects: ['demo'], providers: ['claude' as const], ops: ['new' as const, 'resume' as const], allow_write: false };
+const plainNote = (text: string, at = T0) => row(sealed(text, at, { title: '' }), { agent: undefined }, at);
+
+describe('listener: a job in plain words', () => {
+  it('runs "@job" from the person and answers twice, in words', async () => {
+    const h = new Harness(baseConfig({ owner_devices: mine }));
+    const r = plainNote('@job say hello');
+    h.zas.rows.push(r);
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].prompt).toBe('say hello');
+    h.calls[0].finish(claudeDone('Hello from demo.'));
+    await h.settle();
+    await h.listener.flush();
+    const words = h.zas.words();
+    expect(words).toHaveLength(2);
+    expect(words[0]).toContain('demo');
+    expect(words[1]).toContain('Hello from demo.');
+    expect(words[1]).toContain(`[note-${r.id}]`);
+    expect(h.zas.results()).toHaveLength(0);
+  });
+
+  it('continues that conversation with "@job continue"', async () => {
+    const h = new Harness(baseConfig({ owner_devices: mine }));
+    h.zas.rows.push(plainNote('@job say hello'));
+    await h.listener.tick();
+    h.calls[0].finish(claudeDone('Hello.'));
+    await h.settle();
+    h.now += 60_000;
+    h.zas.rows.push(plainNote('@job continue: and in Spanish', h.now));
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1].spec.args).toContain('--resume');
+    expect(h.calls[1].prompt).toBe('and in Spanish');
+  });
+
+  it('answers in the language of the listener', async () => {
+    const h = new Harness(baseConfig({ owner_devices: { ...mine, projects: ['demo', 'rw'] } }));
+    h.extra = { lang: 'es' };
+    h.listener = h.make();
+    h.zas.rows.push(plainNote('@job decime hola'));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.words()).toHaveLength(1);
+    expect(h.zas.words()[0]).toContain('demo, rw');
+    expect(h.zas.words()[0]).toMatch(/proyecto/i);
+  });
+
+  it('answers "@job help" with its note, and runs nothing', async () => {
+    const h = new Harness(baseConfig({ owner_devices: mine }));
+    h.zas.rows.push(plainNote('@job help'));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.cards()).toHaveLength(1);
+    expect(h.zas.cards()[0]).toContain('@job');
+  });
+
+  it('leaves a note for another machine alone', async () => {
+    const h = new Harness(baseConfig({ owner_devices: mine }));
+    h.zas.rows.push(plainNote('@mac say hello'));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.posted).toHaveLength(0);
+  });
+
+  it('tells a person why, when their device may not send jobs', async () => {
+    const h = new Harness();
+    h.zas.rows.push(plainNote('@job say hello'));
+    await h.listener.tick();
+    await h.listener.flush();
+    h.zas.rows.push(plainNote('@job say hello again'));
+    h.zas.rows.push(row(sealed(job(), T0, { title: '' }), { agent: undefined }));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.calls).toHaveLength(0);
+    expect(h.zas.words()).toHaveLength(1);
+    expect(h.zas.words()[0]).toContain('owner_devices');
+    expect(h.zas.results()).toHaveLength(0);
+  });
+
+  it('runs a titled plain note from an agent and answers in words', async () => {
+    const h = new Harness();
+    h.zas.rows.push(row(sealed('demo: say hello')));
+    await h.listener.tick();
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].prompt).toBe('say hello');
+    await h.listener.flush();
+    expect(h.zas.words()).toHaveLength(1);
+  });
+
+  it('tells a JSON sender which field is wrong', async () => {
+    const h = new Harness();
+    h.zas.rows.push(row(sealed(JSON.stringify({ ...job(), machine: undefined }))));
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.zas.results().at(-1)).toMatchObject({ status: 'refused', reason: 'bad_job', hint: 'the field "machine" is missing' });
+  });
+});
+
+describe('listener: its own note', () => {
+  const withCard = (config = baseConfig()) => {
+    const h = new Harness(config);
+    h.extra = { card: { version: '0.14.0' } };
+    h.listener = h.make();
+    return h;
+  };
+
+  it('posts no note unless asked to', async () => {
+    const h = new Harness();
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.zas.cards()).toHaveLength(0);
+  });
+
+  it('posts one note at the start, with what a sender needs', async () => {
+    const h = withCard();
+    await h.listener.tick();
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.zas.cards()).toHaveLength(1);
+    const card = parseCard(h.zas.cards()[0])!;
+    expect(card).toMatchObject({
+      machine: 'win-box', listener: h.zas.selfUid, version: '0.14.0', inbox: 'Jobs', results: 'Job results',
+      accepts: { owner_devices: false, any_agent: false, issuers: 2 },
+    });
+    expect(card.projects.demo).toEqual({ providers: ['claude', 'codex'], writes: false });
+    expect(card.projects.rw.writes).toBe(true);
+    expect(h.zas.cards()[0]).not.toContain(abs('work'));
+  });
+
+  it('posts it again after four days, and after a new version', async () => {
+    const h = withCard();
+    await h.listener.tick();
+    h.now += CARD_EVERY_MS - 60_000;
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.zas.cards()).toHaveLength(1);
+    h.now += 120_000;
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.zas.cards()).toHaveLength(2);
+    h.extra = { card: { version: '0.15.0' } };
+    h.listener = h.make();
+    h.now += 60_000;
+    await h.listener.tick();
+    await h.listener.flush();
+    expect(h.zas.cards()).toHaveLength(3);
   });
 });

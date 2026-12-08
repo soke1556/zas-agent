@@ -4,8 +4,9 @@
 // trusted issuer never earns a reply.
 import { isAgentUid, isWriteMode, type ListenConfig, type Scope } from './config.js';
 import {
-  JOB_TITLE, parseJob, zonedTime, type Job,
+  checkJob, JOB_TITLE, zonedTime, type Job,
 } from './job.js';
+import { addressedHere, plainJob, splitAddress } from './plain.js';
 import type { ListenState } from './state.js';
 
 /** Row fields that only a drop-off, a request, an overwrite or a Nearby
@@ -84,23 +85,35 @@ function untitled(manifest: Opened): boolean {
     || (typeof manifest.title === 'string' && manifest.title.trim() === '');
 }
 
-/** Whether a note is meant as a job: its title is `zas-job` (also with other
- *  capitals or spaces around it, which is a mistake the sender is told
- *  about), or it has no title and its text starts as a JSON object and names
- *  `zas_job`. Any other note is ordinary channel content and earns no reply.
- *  This is a wide first look: `assessJob` then decides, and a note that
- *  passes here with a mistake in it is refused there. */
-export function looksLikeJob(manifest: Opened): boolean {
+function titled(manifest: Opened): boolean {
+  return typeof manifest.title === 'string' && manifest.title.trim().toLowerCase() === JOB_TITLE;
+}
+
+/** Whether a note is meant as a job. One of three marks says so: the title
+ *  `zas-job` (also with other capitals or spaces around it, which is a
+ *  mistake the sender is told about); no title and a text that starts as a
+ *  JSON object and names `zas_job`; or no title and a text that starts with
+ *  "@job" or "@<this machine>". Any other note is ordinary channel content
+ *  and earns no reply. This is a wide first look: `assessJob` then decides,
+ *  and a note that passes here with a mistake in it is refused there. */
+export function looksLikeJob(manifest: Opened, machine?: string): boolean {
   if (manifest.kind !== 'text' || typeof manifest.text !== 'string') return false;
-  if (typeof manifest.title === 'string' && manifest.title.trim().toLowerCase() === JOB_TITLE) return true;
-  return untitled(manifest) && manifest.text.trimStart().startsWith('{') && manifest.text.includes('zas_job');
+  if (titled(manifest)) return true;
+  if (!untitled(manifest)) return false;
+  const text = manifest.text.trimStart();
+  if (text.startsWith('{')) return text.includes('zas_job');
+  const { target } = splitAddress(text);
+  return target !== null && machine !== undefined && addressedHere(target, machine);
 }
 
 export type JobVerdict =
   /** No reply: an ordinary note, another machine's job, or a job already handled. */
   | { kind: 'silent'; reason: string; job?: Job }
-  | { kind: 'refuse'; reason: string; job?: Job }
-  | { kind: 'accept'; job: Job; deadline: number };
+  /** `plain`: the note was in plain words, so the answer is too. */
+  | { kind: 'refuse'; reason: string; job?: Job; plain?: boolean; hint?: string }
+  /** A plain note that asks how to send a job. */
+  | { kind: 'help' }
+  | { kind: 'accept'; job: Job; deadline: number; plain?: boolean };
 
 /** Checks 6 to 11, after the row's manifest opened. */
 export function assessJob(
@@ -109,51 +122,69 @@ export function assessJob(
   config: ListenConfig,
   state: ListenState,
   now: number,
+  rowId = '',
 ): JobVerdict {
-  if (!looksLikeJob(manifest)) return { kind: 'silent', reason: 'not_a_job' };
+  if (!looksLikeJob(manifest, config.machine)) return { kind: 'silent', reason: 'not_a_job' };
+  const text = (manifest.text as string).trim();
+  const plain = !text.startsWith('{');
   // The title is the mark that a note is meant as a job. Only a person's own
   // device may leave it out: the app saves a title as a later change, and a
   // changed row is refused. An agent sets the title in the same write, so a
-  // JSON text it only passed on is not a job.
+  // text it only passed on is not a job.
   if (manifest.title !== JOB_TITLE && !(untitled(manifest) && issuer.id === OWNER_ISSUER)) {
-    return { kind: 'refuse', reason: 'bad_job' };
+    return { kind: 'refuse', reason: 'bad_job', plain, hint: `the title must be exactly "${JOB_TITLE}"` };
   }
   const sealedAt = zonedTime(manifest.created_at);
-  if (sealedAt === null) return { kind: 'refuse', reason: 'bad_job' };
-  const job = parseJob(manifest.text as string);
-  if (!job) return { kind: 'refuse', reason: 'bad_job' };
+  if (sealedAt === null) return { kind: 'refuse', reason: 'bad_job', plain };
+  const maxAge = Math.min(config.max_job_age_minutes * 60_000, MAX_JOB_AGE_CAP_MS);
+
+  let job: Job;
+  if (plain) {
+    // A plain note may name a machine; with the title and no "@", it is for
+    // every listener on the channel, like "@job".
+    const { target, rest } = splitAddress(text);
+    if (target !== null && !addressedHere(target, config.machine)) return { kind: 'silent', reason: 'other_machine' };
+    const built = plainJob({
+      rest, rowId, issuerId: issuer.id, scope: issuer.scope, config, state, deadline: sealedAt + maxAge,
+    });
+    if (built.kind === 'help') return { kind: 'help' };
+    if (built.kind === 'refuse') return { kind: 'refuse', reason: built.reason, plain: true };
+    job = built.job;
+  } else {
+    const checked = checkJob(text);
+    if ('problem' in checked) return { kind: 'refuse', reason: 'bad_job', hint: checked.problem };
+    job = checked.job;
+  }
   if (job.machine !== config.machine) return { kind: 'silent', reason: 'other_machine', job };
   if (state.jobs[job.job]) return { kind: 'silent', reason: 'duplicate', job };
+  const refuse = (reason: string): JobVerdict => ({ kind: 'refuse', reason, job, ...(plain ? { plain } : {}) });
 
   const scope = issuer.scope;
   if (!scope.ops.includes(job.op) || !scope.providers.includes(job.provider) || !scope.projects.includes(job.project)) {
-    return { kind: 'refuse', reason: 'not_for_issuer', job };
+    return refuse('not_for_issuer');
   }
   const project = config.projects[job.project];
-  if (!project) return { kind: 'refuse', reason: 'unknown_project', job };
+  if (!project) return refuse('unknown_project');
   if (!config.providers[job.provider] || !(job.provider === 'claude' ? project.claude : project.codex)) {
-    return { kind: 'refuse', reason: 'provider_not_configured', job };
+    return refuse('provider_not_configured');
   }
-  if (isWriteMode(project, job.provider) && !scope.allow_write) {
-    return { kind: 'refuse', reason: 'write_not_allowed', job };
-  }
+  if (isWriteMode(project, job.provider) && !scope.allow_write) return refuse('write_not_allowed');
 
-  if (sealedAt > now + MAX_FUTURE_MS) return { kind: 'refuse', reason: 'expired', job };
-  const maxAge = Math.min(config.max_job_age_minutes * 60_000, MAX_JOB_AGE_CAP_MS);
+  if (sealedAt > now + MAX_FUTURE_MS) return refuse('expired');
   const deadline = Math.min(zonedTime(job.expires_at)!, sealedAt + maxAge);
-  if (now >= deadline) return { kind: 'refuse', reason: 'expired', job };
+  if (now >= deadline) return refuse('expired');
 
   const existing = state.conversations[job.conversation];
   if (job.op === 'new') {
-    if (existing) return { kind: 'refuse', reason: 'conversation_exists', job };
+    if (existing) return refuse('conversation_exists');
   } else {
-    if (!existing) return { kind: 'refuse', reason: 'unknown_conversation', job };
+    if (!existing) return refuse('unknown_conversation');
     if (existing.issuer !== issuer.id || existing.provider !== job.provider || existing.project !== job.project) {
-      return { kind: 'refuse', reason: 'not_your_conversation', job };
+      return refuse('not_your_conversation');
     }
-    if (existing.lost) return { kind: 'refuse', reason: 'conversation_lost', job };
+    if (existing.lost) return refuse('conversation_lost');
   }
-  return { kind: 'accept', job, deadline };
+  return { kind: 'accept', job, deadline, ...(plain ? { plain } : {}) };
 }
 
 export const HOUR_MS = 60 * 60 * 1000;

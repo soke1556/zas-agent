@@ -3,15 +3,17 @@
 // have happened, so a crash at any point leads to "not run again", never to
 // "run twice".
 import { isAbsolute, relative } from 'node:path';
-import type { ListenConfig } from './config.js';
+import { isWriteMode, type ListenConfig } from './config.js';
 import type { Guard, GuardReport, Snapshot } from './guard.js';
 import { PAGE_SIZE, type ListenZas, type PagedRow } from './inbox.js';
-import { clip, jobEcho, resultText, type Job, type ResultBody, type ResultStatus } from './job.js';
+import { clip, jobEcho, LISTENER_TITLE, PROVIDERS, resultText, type Job, type ResultBody, type ResultStatus } from './job.js';
 import {
   buildLaunch, LaunchError, parseClaudeOutput, parseCodexOutput, codexThreadId,
   type LaunchSpec, type RunOptions, type RunOutcome,
 } from './runner.js';
 import { prune, type BlockedProject, type JobRecord, type ListenState } from './state.js';
+import { addressedHere, splitAddress } from './plain.js';
+import { cardText, readable, type Card, type Lang } from './words.js';
 import {
   assessJob, assessRow, countRate, grantLive, HOUR_MS, looksLikeJob, OWNER_ISSUER, unmodified, type Issuer,
 } from './trust.js';
@@ -25,6 +27,10 @@ export const GUARD_RECHECK_MS = 5_000;
 const wait = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
 export const GAP_NOTE_MS = 24 * 60 * 60 * 1000;
 export const MAX_WAITING_PER_CONVERSATION = 3;
+/** A listener's own note is sent again after this long: notes leave a
+ *  channel after some days, and the note is how people and agents find out
+ *  how to send a job. */
+export const CARD_EVERY_MS = 4 * 24 * 60 * 60 * 1000;
 
 export type LogFields = Record<string, string | number | boolean | undefined>;
 
@@ -49,6 +55,10 @@ export interface ListenerDeps {
   env: NodeJS.ProcessEnv;
   uuid(): string;
   webhook?(payload: Record<string, unknown>): Promise<string>;
+  /** The language of answers to plain jobs. English when absent. */
+  lang?: Lang;
+  /** With this, the listener posts a note about itself: how to send it a job. */
+  card?: { version: string };
 }
 
 type AbortReason = 'stop' | 'grant';
@@ -98,8 +108,12 @@ export class Listener {
     };
   }
 
-  private queueNote(key: string, body: ResultBody, webhook = false): void {
-    const text = resultText(body);
+  private get lang(): Lang { return this.deps.lang ?? 'en'; }
+
+  /** `plain` is set for a job sent in plain words: its answer is words too,
+   *  and it names the projects the sender may use. */
+  private queueNote(key: string, body: ResultBody, webhook = false, plain?: { projects: string[] }): void {
+    const text = plain ? readable(body, { lang: this.lang, projects: plain.projects }) : resultText(body);
     this.state.outbox.push({
       key,
       text,
@@ -119,7 +133,66 @@ export class Listener {
     record.at = this.deps.now();
     delete record.prompt;
     delete record.guarded;
-    this.queueNote(`${status}:${id}`, this.body(status, { ...(job ?? this.echo(id, record)), ...extra }), true);
+    this.queueNote(
+      `${status}:${id}`, this.body(status, { ...(job ?? this.echo(id, record)), ...extra }), true,
+      record.plain ? { projects: this.projectsOf(record.issuer) } : undefined,
+    );
+  }
+
+  /** The projects an issuer may use, for answers that list them. */
+  private projectsOf(issuer: string): string[] {
+    const { config } = this.deps;
+    const scope = issuer === OWNER_ISSUER
+      ? config.owner_devices
+      : config.issuers.find((i) => i.agent_uid === issuer) ?? config.any_agent;
+    return scope.projects.filter((name) => config.projects[name]);
+  }
+
+  private card(now: number): Card {
+    const { config } = this.deps;
+    return {
+      zas_listener: 1,
+      machine: config.machine,
+      listener: this.deps.zas.selfUid,
+      version: this.deps.card?.version ?? '',
+      at: this.iso(now),
+      inbox: config.inbox,
+      results: config.results,
+      projects: Object.fromEntries(Object.entries(config.projects).map(([name, p]) => [name, {
+        providers: PROVIDERS.filter((provider) => config.providers[provider] && (provider === 'claude' ? p.claude : p.codex)),
+        writes: isWriteMode(p, 'claude') || isWriteMode(p, 'codex'),
+      }])),
+      accepts: {
+        owner_devices: config.owner_devices.allowed,
+        any_agent: config.any_agent.allowed,
+        issuers: config.issuers.length,
+      },
+    };
+  }
+
+  private queueCard(key: string, now: number): void {
+    this.state.outbox.push({
+      key, text: cardText(this.card(now), this.lang), status: 'info', title: LISTENER_TITLE, tries: 0,
+    });
+  }
+
+  /** Posts the listener's own note when it is new, when the config or the
+   *  version changed, and again before the last one leaves the channel. */
+  private announce(now: number): void {
+    if (!this.deps.card) return;
+    const mark = `${this.deps.configHash}:${this.deps.card.version}:${this.lang}`;
+    const last = this.state.card;
+    if (last && last.mark === mark && now - last.at < CARD_EVERY_MS) return;
+    this.state.card = { mark, at: now };
+    this.queueCard(`card:${now}`, now);
+    this.deps.log('card_queued');
+  }
+
+  /** A waiting job that is refused before it runs. A conversation it would
+   *  have opened goes with it, so "continue" cannot pick one with no session. */
+  private refuseWaiting(id: string, record: JobRecord, reason: string): void {
+    if (record.op === 'new') delete this.state.conversations[record.conversation];
+    this.finish(id, record, 'refused', { reason });
   }
 
   /** A job that never ran: a conversation it would have opened goes with it. */
@@ -169,6 +242,7 @@ export class Listener {
       this.lastChannelCheck = now;
       for (const problem of this.channelProblems) this.deps.log('channel_problem', { problem });
     }
+    this.announce(now);
     await this.poll();
     this.state.last_poll = this.deps.now();
     await this.watchGrants();
@@ -212,16 +286,21 @@ export class Listener {
     this.deps.log('ignored', { row: row.id, reason });
   }
 
-  private refuseRow(row: PagedRow, reason: string): void {
+  private refuseRow(row: PagedRow, reason: string, more: { hint?: string; plain?: { projects: string[] } } = {}): void {
     this.deps.log('refused', { row: row.id, reason });
-    this.queueNote(`refused:row:${row.id}`, this.body('refused', { row: row.id, reason }));
+    this.queueNote(
+      `refused:row:${row.id}`,
+      this.body('refused', { row: row.id, reason, ...(more.hint ? { hint: more.hint } : {}) }),
+      false, more.plain,
+    );
   }
 
-  private refuseJob(row: PagedRow, issuer: Issuer, job: Job, reason: string): void {
+  private refuseJob(row: PagedRow, issuer: Issuer, job: Job, reason: string, plain = false): void {
     this.deps.log('refused', { row: row.id, job: job.job, reason });
     const record: JobRecord = {
       phase: 'refused', row: row.id, op: job.op, issuer: issuer.id, conversation: job.conversation,
       workflow: job.workflow, provider: job.provider, project: job.project, at: this.deps.now(),
+      ...(plain ? { plain: true } : {}),
     };
     this.state.jobs[job.job] = record;
     this.finish(job.job, record, 'refused', { reason }, jobEcho(job));
@@ -237,44 +316,80 @@ export class Listener {
     }
   }
 
+  /** A person who writes "@job ..." while their devices may not send jobs is
+   *  told why, once an hour at most: silence would look like a broken
+   *  listener. A JSON note and any other note stay unanswered, as before. */
+  private tellOwnerOff(row: PagedRow, now: number): void {
+    const manifest = this.deps.zas.open(row);
+    const title = manifest?.title;
+    if (!manifest || manifest.kind !== 'text' || typeof manifest.text !== 'string' || !unmodified(row)) return;
+    if (typeof title === 'string' && title.trim() !== '') return;
+    const { target } = splitAddress(manifest.text);
+    if (target === null || !addressedHere(target, this.deps.config.machine)) return;
+    const hour = now - (now % HOUR_MS);
+    if (this.state.owner_off === hour) return;
+    this.state.owner_off = hour;
+    const key = `owner_off:${hour}`;
+    this.queueNote(key, this.body('refused', { row: row.id, reason: 'owner_device_off' }), false, { projects: [] });
+  }
+
   private async processRow(row: PagedRow): Promise<void> {
     const now = this.deps.now();
     this.state.rows[row.id] = now;
     const verdict = assessRow(row, this.deps.config, this.deps.zas.ownerUid, this.deps.zas.selfUid);
-    if (verdict.kind === 'ignore') { this.ignore(row, verdict.reason); return; }
+    if (verdict.kind === 'ignore') {
+      this.ignore(row, verdict.reason);
+      if (verdict.reason === 'owner_device_off') this.tellOwnerOff(row, now);
+      return;
+    }
     const issuer = verdict.issuer;
     // An ordinary note from a trusted writer is not a job. It earns no reply
     // and does not count toward the hourly limit, so a channel that people
     // also use for other things stays quiet. A row that does not open is
     // still answered below, after the limit.
     const manifest = this.deps.zas.open(row);
-    if (manifest && !looksLikeJob(manifest)) { this.ignore(row, 'not_a_job'); return; }
+    if (manifest && !looksLikeJob(manifest, this.deps.config.machine)) { this.ignore(row, 'not_a_job'); return; }
+    // A note in plain words gets its refusals in words too.
+    const inWords = manifest && typeof manifest.text === 'string' && !manifest.text.trim().startsWith('{')
+      ? { projects: issuer.scope.projects.filter((n) => this.deps.config.projects[n]) }
+      : undefined;
     const rate = countRate(this.state, issuer.id, this.deps.config.max_jobs_per_hour, now);
     if (!rate.allowed) {
       this.deps.log('rate_limited', { row: row.id, issuer: issuer.id });
       if (rate.notify) {
         const hour = now - (now % HOUR_MS);
-        this.queueNote(`rate:${issuer.id}:${hour}`, this.body('refused', { row: row.id, reason: 'rate_limited' }));
+        this.queueNote(`rate:${issuer.id}:${hour}`, this.body('refused', { row: row.id, reason: 'rate_limited' }), false, inWords);
       }
       return;
     }
-    if (!unmodified(row)) { this.refuseRow(row, 'edited'); return; }
+    if (!unmodified(row)) { this.refuseRow(row, 'edited', { plain: inWords }); return; }
     if (!manifest) { this.refuseRow(row, 'bad_job'); return; }
-    const outcome = assessJob(manifest, issuer, this.deps.config, this.state, now);
+    const outcome = assessJob(manifest, issuer, this.deps.config, this.state, now, row.id);
     if (outcome.kind === 'silent') {
       this.deps.log('skipped', { row: row.id, reason: outcome.reason, job: outcome.job?.job });
       return;
     }
+    if (outcome.kind === 'help') {
+      this.deps.log('help', { row: row.id });
+      this.queueCard(`help:row:${row.id}`, now);
+      return;
+    }
     if (outcome.kind === 'refuse') {
-      if (outcome.job) this.refuseJob(row, issuer, outcome.job, outcome.reason);
-      else this.refuseRow(row, outcome.reason);
+      if (outcome.job) this.refuseJob(row, issuer, outcome.job, outcome.reason, outcome.plain);
+      else {
+        this.refuseRow(row, outcome.reason, {
+          hint: outcome.hint,
+          ...(outcome.plain ? { plain: { projects: issuer.scope.projects.filter((n) => this.deps.config.projects[n]) } } : {}),
+        });
+      }
       return;
     }
     const job = outcome.job;
-    if (!(await this.issuerGrantLive(issuer.id))) { this.refuseJob(row, issuer, job, 'grant_inactive'); return; }
+    const plain = outcome.plain === true;
+    if (!(await this.issuerGrantLive(issuer.id))) { this.refuseJob(row, issuer, job, 'grant_inactive', plain); return; }
     const waiting = Object.values(this.state.jobs)
       .filter((j) => j.conversation === job.conversation && j.phase === 'received').length;
-    if (waiting >= MAX_WAITING_PER_CONVERSATION) { this.refuseJob(row, issuer, job, 'busy'); return; }
+    if (waiting >= MAX_WAITING_PER_CONVERSATION) { this.refuseJob(row, issuer, job, 'busy', plain); return; }
 
     if (job.op === 'new') {
       this.state.conversations[job.conversation] = {
@@ -290,12 +405,16 @@ export class Listener {
       phase: 'received', row: row.id, op: job.op, issuer: issuer.id, conversation: job.conversation,
       workflow: job.workflow, provider: job.provider, project: job.project, at: now,
       prompt: job.prompt, deadline: outcome.deadline, config: this.deps.configHash,
+      ...(plain ? { plain: true } : {}),
     };
     const busy = this.running.size >= this.deps.config.max_concurrent
       || this.conversationRunning(job.conversation)
       || waiting > 0;
     this.deps.log('received', { row: row.id, job: job.job, issuer: issuer.id, queued: busy });
-    this.queueNote(`received:${job.job}`, this.body('received', { ...jobEcho(job), ...(busy ? { queued: true } : {}) }));
+    this.queueNote(
+      `received:${job.job}`, this.body('received', { ...jobEcho(job), ...(busy ? { queued: true } : {}) }), false,
+      plain ? { projects: [] } : undefined,
+    );
     this.save();
   }
 
@@ -329,7 +448,7 @@ export class Listener {
         && (r.project === record.project || (folder !== undefined && overlaps(r.path, folder))))) continue;
       const now = this.deps.now();
       if (record.deadline === undefined || now >= record.deadline || record.prompt === undefined) {
-        this.finish(id, record, 'refused', { reason: 'expired' });
+        this.refuseWaiting(id, record, 'expired');
         continue;
       }
       if (this.channelProblems.length > 0) break;
@@ -337,20 +456,20 @@ export class Listener {
       // through a stop, an edit of the config and a new start would run
       // under rules nobody checked it against, so it is refused.
       if (this.deps.currentConfigHash() !== this.deps.configHash || record.config !== this.deps.configHash) {
-        this.finish(id, record, 'refused', { reason: 'config_changed' });
+        this.refuseWaiting(id, record, 'config_changed');
         continue;
       }
       if (!(await this.issuerGrantLive(record.issuer))) {
-        this.finish(id, record, 'refused', { reason: 'grant_inactive' });
+        this.refuseWaiting(id, record, 'grant_inactive');
         continue;
       }
       const project = this.deps.config.projects[record.project];
       if (!project || this.deps.realpath(project.path) !== project.realPath) {
-        this.finish(id, record, 'refused', { reason: 'project_moved' });
+        this.refuseWaiting(id, record, 'project_moved');
         continue;
       }
       if (this.isBlocked(project.realPath)) {
-        this.finish(id, record, 'refused', { reason: 'project_blocked' });
+        this.refuseWaiting(id, record, 'project_blocked');
         continue;
       }
       this.launch(id, record);
@@ -434,7 +553,8 @@ export class Listener {
       signal: abort.signal,
       onStart: () => {
         record.phase = 'running';
-        this.queueNote(`running:${id}`, this.body('running', this.echo(id, record)));
+        // A plain job gets two notes, not three: "got it" and the answer.
+        if (!record.plain) this.queueNote(`running:${id}`, this.body('running', this.echo(id, record)));
         this.save();
       },
       onLine: record.provider === 'codex' && record.op === 'new' ? (line) => {
@@ -533,7 +653,7 @@ export class Listener {
       const entry = this.state.outbox[0];
       let linkId: string;
       try {
-        linkId = await this.deps.zas.post(entry.text);
+        linkId = await this.deps.zas.post(entry.text, entry.title);
       } catch (err) {
         entry.tries += 1;
         this.deps.log('note_failed', { key: entry.key, tries: entry.tries, error: (err as Error).message.slice(0, 120) });

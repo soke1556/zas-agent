@@ -56,6 +56,9 @@ export interface ItemSummary {
   /** An agent — this one or another — put it there. Absent `agent` field on
    *  the row means a person's device did. */
   by_agent: boolean;
+  /** The uid of the agent that put it there, when one did. The server sets
+   *  it. */
+  agent?: string;
   /** Notes only: the body. A file's bytes are not in the manifest. */
   text?: string;
 }
@@ -155,6 +158,7 @@ function summaryOf(row: LinkRow, manifest: Manifest): ItemSummary {
       ? manifest.created_at
       : row.createdAt !== null ? new Date(row.createdAt).toISOString() : '',
     by_agent: row.agent !== undefined,
+    ...(row.agent !== undefined ? { agent: row.agent } : {}),
     ...(kind === 'text' ? { text: manifest.text ?? '' } : {}),
   };
 }

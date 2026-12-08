@@ -110,7 +110,7 @@ export class FakeZas implements ListenZas {
   readonly selfUid = SELF;
   readonly ownerUid = OWNER;
   rows: FakeRow[] = [];
-  posted: Array<{ text: string; id: string }> = [];
+  posted: Array<{ text: string; id: string; title: string }> = [];
   grants = new Map<string, GrantRow | null>([[ISSUER, { status: 'active', send: true }], [OTHER, { status: 'active', send: true }]]);
   channelProblems: string[] = [];
   failPost = false;
@@ -131,19 +131,31 @@ export class FakeZas implements ListenZas {
 
   async grant(uid: string): Promise<GrantRow | null> { return this.grants.get(uid) ?? null; }
 
-  async post(text: string): Promise<string> {
+  async post(text: string, title = 'zas-job-result'): Promise<string> {
     if (this.failPost) throw new Error('offline');
     // Like the real note sender: the same text answers with the same item.
     const existing = this.posted.find((p) => p.text === text);
     if (existing) return existing.id;
     const id = `res-${this.posted.length + 1}`;
-    this.posted.push({ text, id });
+    this.posted.push({ text, id, title });
     return id;
   }
 
   async roster(): Promise<RosterEntry[]> { return []; }
 
+  /** The JSON answers. An answer in words (to a plain job) and the
+   *  listener's own note are in `posted` only. */
   results(): Array<Record<string, unknown>> {
-    return this.posted.map((p) => JSON.parse(p.text) as Record<string, unknown>);
+    return this.posted.filter((p) => p.title === 'zas-job-result' && p.text.startsWith('{'))
+      .map((p) => JSON.parse(p.text) as Record<string, unknown>);
+  }
+
+  /** The answers in words, oldest first. */
+  words(): string[] {
+    return this.posted.filter((p) => p.title === 'zas-job-result' && !p.text.startsWith('{')).map((p) => p.text);
+  }
+
+  cards(): string[] {
+    return this.posted.filter((p) => p.title === 'zas-listener').map((p) => p.text);
   }
 }

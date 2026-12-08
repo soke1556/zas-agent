@@ -69,7 +69,9 @@ export interface ListenZas {
   fetchPage(fromMs: number, after?: PageAfter): Promise<PagedRow[]>;
   open(row: InboxRow): Opened | null;
   grant(agentUid: string): Promise<GrantRow | null>;
-  post(text: string): Promise<string>;
+  /** Sends a note to the results channel, with the result title unless
+   *  another is given. */
+  post(text: string, title?: string): Promise<string>;
   roster(which: 'inbox' | 'results'): Promise<RosterEntry[]>;
 }
 
@@ -241,11 +243,11 @@ export class ServerZas implements ListenZas {
     return { status: str(fields.status), send: fields.send?.booleanValue === true };
   }
 
-  async post(text: string): Promise<string> {
+  async post(text: string, title: string = RESULT_TITLE): Promise<string> {
     const { results } = await this.channels();
     const sent = await sendNote(
       { identity: this.identity, client: this.client, profile: this.profile },
-      { text, channel: results.channel_id, title: RESULT_TITLE },
+      { text, channel: results.channel_id, title },
     );
     return sent.link_id;
   }

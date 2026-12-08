@@ -76,6 +76,40 @@ export interface Manifest {
    *  language was detected or chosen, so a user's correction is never
    *  overwritten by a later guess. */
   code?: { lang: string; auto?: boolean };
+  /** Present when the item came from a person outside the organization through
+   *  a Buzón (drop-off) or a Pedido (request). Written by the member's client
+   *  that accepted the upload; what the person typed is unverified. */
+  outside?: OutsideMark;
+  /** The folders a file came from when it was dropped as part of a folder,
+   *  outermost first (the dropped folder itself is the first). A label shown
+   *  under the name and matched by search, so files can be told apart and
+   *  grouped by eye. Zas has no folders: nothing is ever inside anything, and
+   *  a client that ignores this field loses nothing but the label. Absent for
+   *  a file that was not in a folder; never an empty list. */
+  folder_route?: string[];
+}
+
+/** Exactly one of `dropoff_id` and `pedido_id` is present. */
+export interface OutsideMark {
+  /** The Buzón the upload came through. */
+  dropoff_id?: string;
+  /** The Pedido the sending answers. */
+  pedido_id?: string;
+  /** What the person typed in a Buzón's detail fields. Empty for a Pedido,
+   *  and kept there so a reader that predates Pedido does not fail. */
+  fields: { label: string; value: string }[];
+  /** The receipt code the person was shown. */
+  code: string;
+  /** When the upload arrived, in milliseconds. */
+  received_at: number;
+  /** Pedido only: which thing of the list this item answers, from 0. */
+  slot?: number;
+  /** Pedido only: the label of that thing. */
+  label?: string;
+  /** Pedido only: for whom the Pedido is. */
+  for_name?: string;
+  /** Pedido only: how many things the Pedido lists. */
+  things?: number;
 }
 
 export function newManifest(partial: Omit<Manifest, 'v' | 'chunker'>): Manifest {

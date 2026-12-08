@@ -56,8 +56,155 @@ export const NEARBY_FAIL_CODES = [
 ] as const;
 export type NearbyFailCode = (typeof NEARBY_FAIL_CODES)[number];
 
+/** The Enterprise lifecycle events the server writes (trial, members, billing,
+ *  agent governance). Each names an organization by its id and claimed domain.
+ *  See docs/analytics/enterprise-attribution.md. */
+export const ENTERPRISE_LIFECYCLE_EVENTS = [
+  'enterprise.org_claimed',
+  'enterprise.domain_verified',
+  'enterprise.trial_started',
+  'enterprise.trial_converted',
+  'enterprise.member_invited',
+  'enterprise.member_joined',
+  'enterprise.trial_ending',
+  'enterprise.trial_expired',
+  'enterprise.org_closed',
+  'enterprise.subscription_started',
+  'enterprise.subscription_paid',
+  'enterprise.subscription_changed',
+  'enterprise.subscription_canceled',
+  'enterprise.payment_failed',
+  'enterprise.ai_approval_configured',
+  'enterprise.agent_revoked',
+] as const;
+export type EnterpriseLifecycleEvent = (typeof ENTERPRISE_LIFECYCLE_EVENTS)[number];
+
+/** The partner program events the server writes (application, review, deals,
+ *  payouts). A partner has no organization group: the event names the partner
+ *  by id, and the person is the partner's account. See
+ *  docs/analytics/enterprise-attribution.md. */
+export const PARTNER_SERVER_EVENTS = [
+  'partner.apply_submitted',
+  'partner.approved',
+  'partner.rejected',
+  'partner.deal_registered',
+  'partner.prepared_org_requested',
+  'partner.deal_won',
+  'partner.payout_settled',
+] as const;
+export type PartnerServerEvent = (typeof PARTNER_SERVER_EVENTS)[number];
+
+/** The PostHog group type for a Zas Enterprise organization. */
+export const ORGANIZATION_GROUP_TYPE = 'organization';
+
+/** The campaign tags kept from a landing URL. */
+export const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const;
+export type UtmKey = (typeof UTM_KEYS)[number];
+
+/** The first-touch copies of the campaign tags: the tags of the first tagged
+ *  visit on this browser, kept 90 days and never overwritten. */
+export const FIRST_TOUCH_KEYS = ['ft_utm_source', 'ft_utm_medium', 'ft_utm_campaign', 'ft_utm_content', 'ft_utm_term'] as const;
+export type FirstTouchKey = (typeof FIRST_TOUCH_KEYS)[number];
+
+/** A campaign tag value: lowercase letters, digits and `. _ ~ + -`, at most 100
+ *  characters. No `@`, `/` or `:`, so an email address or a URL never passes. */
+export const UTM_VALUE = /^[a-z0-9._~+-]{1,100}$/;
+
+/** Normalize one raw tag value, or return null when it cannot be kept. */
+export function normalizeUtmValue(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().toLowerCase().replace(/\s+/g, '_');
+  return UTM_VALUE.test(value) ? value : null;
+}
+
+/** A bare domain (`qubika.com`). Same shape as the Enterprise claim rule. */
+export const ANALYTICS_DOMAIN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** The domain of an email address, or null. Never the address itself. */
+export function emailDomainOf(email: unknown): string | null {
+  if (typeof email !== 'string') return null;
+  const at = email.lastIndexOf('@');
+  if (at < 1) return null;
+  const domain = email.slice(at + 1).trim().toLowerCase().replace(/\.$/, '');
+  return ANALYTICS_DOMAIN.test(domain) ? domain : null;
+}
+
+const PUBLIC_EMAIL_DOMAINS = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com',
+  'icloud.com', 'me.com', 'mac.com', 'yahoo.com', 'ymail.com', 'aol.com', 'proton.me',
+  'protonmail.com', 'pm.me', 'gmx.com', 'mail.com', 'hey.com', 'fastmail.com',
+  'fastmail.fm', 'zoho.com', 'yandex.com', 'mail.ru', 'qq.com', '163.com', 'tuta.com',
+  'tutanota.com', 'duck.com', 'privaterelay.appleid.com',
+]);
+
+/** Whether a domain belongs to a public mail service (gmail.com, outlook.com,
+ * ...): an address there names a person, not a company. */
+export function isPublicEmailDomain(domain: string): boolean {
+  return PUBLIC_EMAIL_DOMAINS.has(domain.trim().toLowerCase());
+}
+
+/** What kind of address an email is. `disposable` is known only to the
+ *  server (its list is too large for the browser); a client that receives
+ *  `email_disposable` from the code request reports it. */
+export type EmailType = 'corporate' | 'free' | 'disposable';
+export function emailTypeOf(domain: string | null, disposable = false): EmailType | null {
+  if (!domain) return null;
+  if (disposable) return 'disposable';
+  return isPublicEmailDomain(domain) ? 'free' : 'corporate';
+}
+
+/** Zas's own domain and its subdomains: internal QA, probes and test
+ *  organizations. Events from them carry `is_test: true`. */
+export function isInternalDomain(domain: unknown): boolean {
+  return typeof domain === 'string' && (domain === 'zas.red' || domain.endsWith('.zas.red'));
+}
+
+/** A campaign whose source says it is ours: a probe or an internal test. */
+export function isInternalCampaign(source: unknown): boolean {
+  return source === 'probe' || source === 'internal' || source === 'test';
+}
+
+/** An account Zas made for its own checks: the AI pilot's synthetic probe
+ *  (`ai-pilot-probe-<uuid>`) and any id that starts with `probe`. */
+export function isTestAccountId(uid: unknown): boolean {
+  return typeof uid === 'string' && (uid.startsWith('ai-pilot-probe-') || /^probe[_-]/.test(uid));
+}
+
+/** How an account signed in, from the Firebase `sign_in_provider` claim.
+ *  An anonymous session (`anon_` uid) is `anonymous` whatever the claim says. */
+export type AuthMethod = 'anonymous' | 'email' | 'google' | 'apple' | 'other';
+export function authMethodOf(provider: unknown, anonymous: boolean): AuthMethod {
+  if (anonymous) return 'anonymous';
+  if (provider === 'google.com') return 'google';
+  if (provider === 'apple.com') return 'apple';
+  if (provider === 'password' || provider === 'emailLink') return 'email';
+  return 'other';
+}
+
+/** A user agent that announces automation: headless browsers, crawlers,
+ *  link scanners and scripts. Mail security scanners (Safe Links, Mimecast,
+ *  Proofpoint, Barracuda) usually run a headless browser, so the page they
+ *  load reports `is_bot`; one that runs no script reports nothing at all. */
+const BOT_USER_AGENT = /headless|phantomjs|puppeteer|playwright|selenium|lighthouse|bot\b|bot\/|crawl|spider|slurp|preview|scanner|python-requests|python-urllib|aiohttp|curl\/|wget\/|go-http-client|okhttp|java\/|libwww|httpclient|axios\/|node-fetch|undici|mimecast|proofpoint|barracuda|safelinks|urldefense|appengine-google|google-safety|playstore-google|googleother|google-inspectiontool|google-read-aloud|mediapartners-google|apis-google|feedfetcher|facebookexternalhit|whatsapp|slackbot|discordbot|linkedinbot|skypeuripreview|microsoftpreview|bingpreview/i;
+export function isBotUserAgent(userAgent: unknown): boolean {
+  return typeof userAgent !== 'string' || userAgent.trim() === '' || BOT_USER_AGENT.test(userAgent);
+}
+
+/** The kind of item a share shows, from its MIME type. Never the type itself. */
+export type ShareKind = 'video' | 'audio' | 'image' | 'pdf' | 'file' | 'text';
+export function shareKindOf(kind: unknown, mime: unknown): ShareKind {
+  if (kind === 'text') return 'text';
+  const type = typeof mime === 'string' ? mime.toLowerCase() : '';
+  if (type.startsWith('video/')) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  if (type.startsWith('image/')) return 'image';
+  if (type === 'application/pdf') return 'pdf';
+  return 'file';
+}
+
 export const PRODUCT_EVENTS = [
   'account_created',
+  'account_upgraded',
   'item.created',
   'item.downloaded',
   'item.copied',
@@ -87,18 +234,29 @@ export const PRODUCT_EVENTS = [
   'enterprise.signin',
   'enterprise.alpha_waitlist',
   'enterprise.alpha_access',
-  'enterprise.org_create',
+  // `enterprise.org_create` (web) was retired on 2026-12-04: the server's
+  // `enterprise.org_claimed` replaces it. Off this list, the browser drops it.
   'enterprise.workspace_opened',
   'enterprise.workspace_switched',
   'enterprise.channel_created',
   'enterprise.channel_members_added',
+  ...ENTERPRISE_LIFECYCLE_EVENTS,
+  // The partner program: one client event (the apply form opened) and the
+  // server's own record of what happens next.
+  'partner.apply_started',
+  ...PARTNER_SERVER_EVENTS,
   'share_link_copied',
   'share_qr_shown',
   'share_system_sheet_opened',
   'share_opened',
+  'share_served',
   'share_content_copied',
   'share_downloaded',
   'share_signin_click',
+  // A recipient left the sales mailing (zas.red/unsubscribe). Server only.
+  'email.unsubscribed',
+  // A person arrived from the button of a lifecycle email (the day-1 reminder).
+  'lifecycle_email.clicked',
   'share.saved',
   'share_bar_on',
   'share_bar_off',
@@ -143,14 +301,47 @@ export const PRODUCT_EVENTS = [
   'agent.tool_call',
   // The public pages, which until now reported nothing at all: `capture_pageview`
   // is off, so a visitor who read the enterprise page and left was invisible.
-  // These five are the funnel that ends at `enterprise.org_create`; the sixth
+  // These five are the funnel that ends at `enterprise.org_claimed`; the sixth
   // says how much of the home trailer people watched.
   'marketing.page_viewed',
+  // The first real interaction (pointer, scroll, key, touch) on a public page.
+  // A visit with no `marketing.engaged` is a bot, a link scanner, or a person
+  // who left at once: count people as those who engaged.
+  'marketing.engaged',
   'marketing.section_viewed',
   'marketing.scroll_depth',
   'marketing.cta_clicked',
   'marketing.language_switched',
   'marketing.video_progress',
+  // The /universal-clipboard guide: what a viewer does with each demo, and how
+  // long the page held them, sent once when the tab is hidden or closed.
+  'marketing.video_interaction',
+  'marketing.page_engagement',
+  // File conversions: the one flow where a server reads a file, by request.
+  // Format, size bucket and outcome only; never a name.
+  'conversion.started',
+  'conversion.completed',
+  'conversion.failed',
+  'conversion.expired',
+  // Buzón (drop-off): a person with no account sends files to an organization.
+  // Counts, size bucket and outcome only; never a name, a field value, a code
+  // or which Buzón it was.
+  'dropoff.page_viewed',
+  'dropoff.upload_started',
+  'dropoff.upload_completed',
+  'dropoff.upload_refused',
+  'dropoff.opened',
+  'dropoff.paused',
+  'dropoff.intake_accepted',
+  // Pedido (request): staff ask one person outside for files and answers.
+  // Counts, size bucket and outcome only; never a name, a label, an answer, a
+  // file name, a code or which Pedido it was.
+  'pedido.created',
+  'pedido.page_viewed',
+  'pedido.upload_completed',
+  'pedido.upload_refused',
+  'pedido.completed',
+  'pedido.cancelled',
   // Zas Nearby (#35). The server writes them; none carries a token, a code,
   // a key or a name.
   'nearby_token_registered',
@@ -175,18 +366,23 @@ export const PRODUCT_EVENTS = [
 export type ProductEvent = (typeof PRODUCT_EVENTS)[number];
 export const SERVER_OWNED_PRODUCT_EVENTS = [
   'account_created',
+  'account_upgraded',
   'item.departed',
   'invite_created',
   'invite_joined',
   'invite_converted',
   'share_opened',
+  'share_served',
   'share_content_copied',
   'share_downloaded',
   'share_signin_click',
+  'email.unsubscribed',
   'agent.send',
   'agent.edit',
   'agent.replace',
   'agent.tool_call',
+  ...ENTERPRISE_LIFECYCLE_EVENTS,
+  ...PARTNER_SERVER_EVENTS,
   'nearby_token_registered',
   'nearby_resolved',
   'nearby_offer_sent',
@@ -216,11 +412,65 @@ type Rule =
   | { type: 'uuid' }
   | { type: 'boolean' }
   | { type: 'number'; min?: number }
-  | { type: 'string'; values: ReadonlySet<string> };
+  | { type: 'string'; values: ReadonlySet<string> }
+  // Open text that must match a narrow shape: a domain, a slug, a campaign
+  // tag, a timestamp. Used only where a closed list cannot name the value.
+  | { type: 'pattern'; re: RegExp };
 
 const bool: Rule = { type: 'boolean' };
 const count: Rule = { type: 'number', min: 0 };
 const oneOf = (...values: string[]): Rule => ({ type: 'string', values: new Set(values) });
+const pattern = (re: RegExp): Rule => ({ type: 'pattern', re });
+const uuid: Rule = { type: 'uuid' };
+const domain = pattern(ANALYTICS_DOMAIN);
+const isoTime = pattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/);
+const utmValue = pattern(UTM_VALUE);
+const orgPlan = oneOf('trial', 'paid', 'expired', 'canceled', 'closed');
+/** The last-touch campaign tags, on every step of the claim funnel. */
+const utmProperties: Readonly<Record<string, Rule>> = Object.fromEntries(UTM_KEYS.map((key) => [key, utmValue]));
+/** The first-touch campaign tags, where the funnel starts and where money arrives. */
+const ftUtmProperties: Readonly<Record<string, Rule>> = Object.fromEntries(FIRST_TOUCH_KEYS.map((key) => [key, utmValue]));
+const emailType = oneOf('corporate', 'free', 'disposable');
+/** `is_bot`: a headless browser or a known scanner. `is_test`: internal QA, a
+ *  probe, or an address or organization on zas.red. Both appear only when true. */
+const trafficProperties: Readonly<Record<string, Rule>> = { is_bot: bool, is_test: bool };
+/** Present (true) on an organization of Zas itself (zas.red). */
+const orgProperties: Readonly<Record<string, Rule>> = { org_id: uuid, org_domain: domain, is_test: bool };
+const accountType = oneOf('anonymous', 'named');
+const authMethod = oneOf('anonymous', 'email', 'google', 'apple', 'other');
+/** What `account_created` and `account_upgraded` may carry. An anonymous
+ *  account has only `account_type`, `auth_method`, `is_test` and the platform:
+ *  it is counted under a random one-time id, never its session id. */
+const accountProperties: Readonly<Record<string, Rule>> = {
+  account_type: accountType,
+  auth_method: authMethod,
+  email_domain: domain,
+  email_type: emailType,
+  org_domain: domain,
+  is_test: bool,
+  ...ftUtmProperties,
+  ft_referring_domain: domain,
+};
+const paddleTransactionId = pattern(/^txn_[a-z0-9]{10,40}$/);
+const currencyCode = pattern(/^[A-Z]{3}$/);
+const shareIdRule = pattern(/^[0-9a-f]{32}$/);
+const shareOwnerKind = oneOf('personal', 'organization', 'partners');
+const shareKind = oneOf('video', 'audio', 'image', 'pdf', 'file', 'text');
+/** A partner is named by an opaque id (a Firebase uid: letters and digits).
+ *  Never an email, a name or a company. */
+const partnerId = pattern(/^[A-Za-z0-9_-]{8,128}$/);
+/** The properties every partner server event may carry. Money is never one. */
+const partnerProperties: Readonly<Record<string, Rule>> = {
+  partner_id: partnerId,
+  founding: bool,
+  // Present (true) on a test or internal partner, so a report can leave it out.
+  is_test: bool,
+  // The campaign tags of the partner's application.
+  ...utmProperties,
+  billing_mode: oneOf('zas', 'partner'),
+  seats: count,
+  period: pattern(/^\d{4}-(?:0[1-9]|1[0-2])$/),
+};
 
 const sizeBucket = oneOf('lt_1mb', '1_10mb', '10_100mb', '100_512mb', '512mb_5gb', 'gt_5gb');
 const itemKind = oneOf('file', 'text');
@@ -237,25 +487,67 @@ const pairHandoff = oneOf('loopback', 'manual', 'unknown');
  *  from the URL: `$current_url` is masked before it leaves the browser, and a
  *  funnel that depends on parsing a masked string is a funnel that breaks
  *  quietly the next time the mask changes. */
-const marketingSurface = oneOf('home', 'plans', 'enterprise', 'app');
+const conversionSource = oneOf('docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'pptx', 'ppt', 'odp', 'md', 'image');
+const conversionReason = oneOf(
+  'too_large', 'bad_input', 'unsupported', 'timeout', 'unavailable',
+  'limit', 'download', 'upload', 'send', 'key_missing', 'other',
+);
+const dropoffRefusal = oneOf(
+  'challenge_failed', 'challenge_unavailable', 'try_later', 'file_too_large', 'kind_not_accepted',
+  'too_many_files', 'paused', 'closed', 'key_mismatch', 'network', 'other',
+);
+const pedidoRefusal = oneOf('try_later', 'file_too_large', 'too_many_files', 'ended', 'pedido_full', 'key_mismatch', 'network', 'other');
+const marketingSurface = oneOf('home', 'plans', 'enterprise', 'app', 'clipboard_guide', 'ai_files', 'claude_code', 'partners', 'partner_terms');
+
+/** The ten demos on /universal-clipboard, named apart from their files and
+ *  from the section ids, which differ by language. */
+export const GUIDE_DEMOS = [
+  'code_snippet', 'share_sheet', 'many_files', 'direct', 'live_activity',
+  'pin', 'share_link', 'readonly_channel', 'agent_pair', 'agent_revoke',
+] as const;
+
+/** The guide's blocks, the same in every language: its header, contents,
+ *  the four parts, one block per demo and the sections that follow. */
+export const GUIDE_SECTIONS = [
+  'hero', 'toc', 'what_is', 'part_copy', 'part_files', 'part_people', 'part_agents',
+  ...GUIDE_DEMOS.map((d) => `case_${d}`),
+  'compare', 'limits', 'privacy', 'questions', 'final', 'docs',
+] as const;
+
+/** What a guide click points at: a section (contents link, copied text), a
+ *  docs topic, another page of the site, or an app store. */
+const guideTarget = oneOf(
+  ...GUIDE_SECTIONS,
+  'docs_start', 'docs_direct', 'docs_channels', 'docs_agent_connect', 'docs_agent_grants', 'docs_limits',
+  'home', 'compare', 'faq', 'plans', 'pastebin',
+  'app_store', 'google_play',
+  'es-AR', 'pt-BR', 'en',
+);
 
 /** A block of one of those pages. `enterprise_band` is the Enterprise section
  *  that closes the home page and `/plans`; `trailer` is the home video; the
  *  rest are sections of `/enterprise` itself, in the order the page puts them in. */
 const marketingSection = oneOf(
   'enterprise_band', 'hero', 'what', 'benefits', 'agents', 'fit', 'billing', 'signin', 'trailer',
+  // The partner landing.
+  'who', 'economics', 'examples', 'how', 'prepared', 'faq', 'hero_cta', 'footer_cta',
+  ...GUIDE_SECTIONS,
 );
 
 /** Every link and button on those pages that leads somewhere we care about. */
 const marketingCta = oneOf(
   'see_enterprise', 'see_plans', 'contact', 'start_org', 'sign_in',
   'open_console', 'switch_language', 'footer_home', 'play_trailer', 'get_app', 'dismiss_app_banner',
+  // The guide's own links.
+  'toc_link', 'open_app', 'docs_link', 'related_link', 'brand_home', 'copy_text',
 );
 
 /** Where on the page the thing that was clicked sits. Two CTAs can carry the
  *  same name in different places — "contact" is in the band, the hero and the
  *  footer — and which one people use is the whole question. */
-const marketingPlacement = oneOf('nav', 'hero', 'band', 'fit', 'billing', 'signin', 'footer', 'menu', 'limit', 'trailer', 'app_banner');
+const marketingPlacement = oneOf('nav', 'hero', 'band', 'fit', 'billing', 'signin', 'footer', 'menu', 'limit', 'trailer', 'app_banner', 'toc', 'article', 'table', 'final', 'docs');
+
+const marketingVideo = oneOf('trailer', ...GUIDE_DEMOS);
 
 /** How the visitor arrived, in buckets. Never the referring URL: a full
  *  referrer is a browsing history, and the only thing worth knowing is which
@@ -275,13 +567,13 @@ const uiLocale = oneOf('es-AR', 'pt-BR', 'en');
  *  Reading the two together as one number would hide both. */
 const signinContext = oneOf('page', 'alpha_access', 'handoff_site', 'handoff_share');
 
-/** The thirteen MCP tools, without their `zas_` prefix. The agent package holds
+/** The sixteen MCP tools, without their `zas_` prefix. The agent package holds
  *  its registered tools against this list, so a tool added there and not here
  *  fails a test instead of arriving as a property nobody kept. */
 export const AGENT_TOOL_NAMES = [
   'status', 'pair', 'send_file', 'send_note', 'send_direct', 'send_direct_fallback',
   'receive_direct', 'receive_direct_fallback', 'list_items', 'get_item', 'jobs',
-  'edit_item', 'replace_file',
+  'edit_item', 'replace_file', 'list_listeners', 'run_job', 'job_result',
 ] as const;
 
 /** The agent's closed error vocabulary (`SENTENCES` in `agent/src/errors.ts`),
@@ -426,7 +718,13 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   'transfer.phase_timing': transferProperties,
   'transfer.slow': transferProperties,
   'transfer.finished': transferProperties,
-  account_created: {},
+  // Every new account, sent by the server at its first initialization. See
+  // docs/analytics.md.
+  account_created: accountProperties,
+  // A named account created in a browser that had held an anonymous session.
+  // The two are not linked: the session's id never reaches analytics.
+  // `had_anonymous` is always true here: it names the fact the event stands for.
+  account_upgraded: { ...accountProperties, had_anonymous: bool, from_type: oneOf('anonymous'), to_type: oneOf('named') },
   'item.created': { kind: itemKind, size_bytes: count, size_bucket: sizeBucket },
   'item.downloaded': { size_bytes: count, size_bucket: sizeBucket },
   'item.copied': {},
@@ -481,6 +779,13 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   // The workspace sign-in card, wherever it is shown: the public enterprise
   // page, a `?site=` handoff from a customer domain, or a `?share=` link.
   'enterprise.signin': {
+    ...utmProperties,
+    ...ftUtmProperties,
+    ...trafficProperties,
+    // From `email_submitted` on: the domain of the address typed (never the
+    // address), and whether it is a work, free or throwaway address.
+    org_domain: domain,
+    email_type: emailType,
     context: signinContext,
     stage: oneOf(
       'shown', 'email_submitted', 'email_sent', 'email_failed',
@@ -492,9 +797,84 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   // password, password cohort, access token, or raw HTTP error.
   'enterprise.alpha_waitlist': { stage: oneOf('submitted', 'joined', 'failed') },
   'enterprise.alpha_access': { stage: oneOf('revealed', 'submitted', 'granted', 'denied') },
-  // The end of the funnel. `opened` is the create form appearing, which is
-  // what someone signing in with no organization yet is shown.
-  'enterprise.org_create': { stage: oneOf('opened', 'submitted', 'created', 'failed', 'access_required') },
+  // The Enterprise lifecycle, written by the server. Each event carries the
+  // organization's id and claimed domain, and joins the `organization` group.
+  // `source`: a self-serve create, a partner's prepared organization, or one
+  // Zas prepared (sales). The first-touch tags come from the organization
+  // record, written when it was created.
+  // The organization was made, on its verified email domain: by its owner at
+  // /enterprise (`self_serve`) or claimed from one prepared for them.
+  'enterprise.org_claimed': {
+    ...orgProperties,
+    ...ftUtmProperties,
+    seats: count,
+    source: oneOf('self_serve', 'partner', 'sales'),
+    partner_id: partnerId,
+  },
+  // Its own web domain (custom domain) answered the DNS check.
+  'enterprise.domain_verified': { ...orgProperties },
+  // A trial that became a paying plan: sent next to the first
+  // `enterprise.subscription_started` of an organization still in its trial.
+  'enterprise.trial_converted': {
+    ...orgProperties,
+    ...ftUtmProperties,
+    partner_id: partnerId,
+    seats: count,
+    mrr_usd: count,
+    plan: orgPlan,
+  },
+  'enterprise.trial_started': {
+    ...orgProperties,
+    ...ftUtmProperties,
+    seats: count,
+    trial_ends_at: isoTime,
+    plan: orgPlan,
+    source: oneOf('self_serve', 'partner', 'sales'),
+    partner_id: partnerId,
+  },
+  // `invitee_domain` only, never the address. `external` when it differs from
+  // the organization's own domain.
+  'enterprise.member_invited': { ...orgProperties, invitee_domain: domain, external: bool, role: enterpriseRole },
+  'enterprise.member_joined': { ...orgProperties, member_count: count, role: enterpriseRole, via: oneOf('invite', 'link') },
+  'enterprise.trial_ending': { ...orgProperties, trial_ends_at: isoTime, days_left: count, seats: count },
+  'enterprise.trial_expired': { ...orgProperties, trial_ends_at: isoTime, seats: count, plan: orgPlan },
+  // The organization was closed by its owner or because its plan lapsed.
+  // Its group gets `plan: closed` and `closed_at` in the same delivery.
+  'enterprise.org_closed': { ...orgProperties, seats: count, plan: orgPlan, closed_at: isoTime, reason: oneOf('owner', 'plan_inactive', 'other') },
+  'enterprise.subscription_started': {
+    ...orgProperties,
+    ...ftUtmProperties,
+    partner_id: partnerId,
+    seats: count,
+    price_per_seat_usd: count,
+    mrr_usd: count,
+    billing_interval: oneOf('day', 'week', 'month', 'year'),
+    status: oneOf('trialing', 'active', 'past_due'),
+    plan: orgPlan,
+  },
+  // Every completed charge, from Paddle `transaction.completed`, once per
+  // transaction (`invoice_id`). `amount` is in `currency`; `amount_usd` only
+  // when the currency is USD. `is_first_payment` is the organization's first.
+  'enterprise.subscription_paid': {
+    ...orgProperties,
+    ...ftUtmProperties,
+    partner_id: partnerId,
+    seats: count,
+    amount: count,
+    amount_usd: count,
+    currency: currencyCode,
+    billing_interval: oneOf('day', 'week', 'month', 'year'),
+    is_first_payment: bool,
+    invoice_id: paddleTransactionId,
+    plan: orgPlan,
+  },
+  'enterprise.subscription_changed': { ...orgProperties, seats_before: count, seats_after: count, mrr_usd: count, plan: orgPlan },
+  // Paddle does not say why a plan was cancelled. `effective` is false for a
+  // cancellation scheduled for the end of the period, true once it has ended.
+  'enterprise.subscription_canceled': { ...orgProperties, effective: bool, seats: count, plan: orgPlan },
+  'enterprise.payment_failed': { ...orgProperties, seats: count, amount_usd: count },
+  'enterprise.ai_approval_configured': { ...orgProperties, enabled: bool },
+  'enterprise.agent_revoked': { ...orgProperties, grants: count },
   'enterprise.workspace_opened': { role: enterpriseRole, first_visit: bool },
   'enterprise.workspace_switched': { destination: oneOf('personal', 'organization'), role: enterpriseRole },
   'enterprise.channel_created': { member_count: count },
@@ -502,10 +882,28 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   share_link_copied: {},
   share_qr_shown: {},
   share_system_sheet_opened: {},
-  share_opened: {},
+  // The visitor who opened a share, sent by the server for the share page
+  // (which loads no analytics script). `distinct_id` is the visitor: their
+  // PostHog anonymous id, a random id this browser keeps, or their uid when
+  // signed in. Never the key, the fragment or the file name.
+  share_opened: {
+    ...utmProperties,
+    share_id: shareIdRule,
+    share_kind: shareKind,
+    owner_kind: shareOwnerKind,
+    owner_org_domain: domain,
+    viewer_signed_in: bool,
+    viewer_org_domain: domain,
+    is_bot: bool,
+  },
+  // The same open, counted for the share's owner (their funnel).
+  share_served: { share_id: shareIdRule, owner_kind: shareOwnerKind, is_bot: bool },
   share_content_copied: {},
   share_downloaded: {},
   share_signin_click: {},
+  // `distinct_id` is a random id per unsubscribe: no person, never the address.
+  'email.unsubscribed': { source: oneOf('one_click', 'page', 'mailto'), recipient_domain: domain, is_test: bool },
+  'lifecycle_email.clicked': { campaign: pattern(/^[a-z0-9_]{1,40}$/) },
   'share.saved': {},
   share_bar_on: {},
   share_bar_off: {},
@@ -645,7 +1043,21 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   // What the CLI reports after every tool call: the tool, whether it worked,
   // the code when it did not, and the version that answered. No path, no file
   // name, no channel, no sentence.
+  'marketing.engaged': {
+    ...utmProperties,
+    ...trafficProperties,
+    surface: marketingSurface,
+    locale: uiLocale,
+    trigger: oneOf('pointer', 'scroll', 'key', 'touch'),
+    // Time from the page view to the first interaction.
+    after_ms: count,
+  },
   'marketing.page_viewed': {
+    ...utmProperties,
+    // First touch too, so a funnel that starts with the visit can be split
+    // by the campaign that first brought the browser (`ft_utm_campaign`).
+    ...ftUtmProperties,
+    ...trafficProperties,
     surface: marketingSurface,
     locale: uiLocale,
     // Whether the URL carried a language prefix. `/en/enterprise` and
@@ -655,27 +1067,86 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
     signed_in: bool,
     arrival: arrivalKind,
   },
+  'partner.apply_started': { ...utmProperties, ...ftUtmProperties, ...trafficProperties, founding_open: bool },
+  'partner.apply_submitted': partnerProperties,
+  'partner.approved': partnerProperties,
+  'partner.rejected': partnerProperties,
+  'partner.deal_registered': partnerProperties,
+  'partner.prepared_org_requested': partnerProperties,
+  'partner.deal_won': partnerProperties,
+  'partner.payout_settled': partnerProperties,
   'marketing.section_viewed': { surface: marketingSurface, section: marketingSection },
   'marketing.scroll_depth': {
     surface: marketingSurface,
     depth: oneOf('p25', 'p50', 'p75', 'p100'),
   },
   'marketing.cta_clicked': {
+    ...utmProperties,
+    ...trafficProperties,
     surface: marketingSurface,
     cta: marketingCta,
     placement: marketingPlacement,
+    // Only the guide sends it: which entry, topic, page or store it was.
+    target: guideTarget,
   },
+  // `source` is the format converted from. `reason` is closed: the server's
+  // five failure codes plus the steps that fail on the device.
+  'conversion.started': { source: conversionSource, target: oneOf('pdf'), size_bucket: sizeBucket },
+  'conversion.completed': { source: conversionSource, target: oneOf('pdf'), size_bucket: sizeBucket, duration_ms: count },
+  'conversion.failed': { source: conversionSource, target: oneOf('pdf'), reason: conversionReason },
+  'conversion.expired': { source: conversionSource },
+  // `state` is what the page showed. `own_domain` is whether the address was
+  // on the organization's domain.
+  'dropoff.page_viewed': { state: oneOf('form', 'list', 'paused', 'not_found', 'key_mismatch'), own_domain: bool, signed_in: bool },
+  'dropoff.upload_started': { file_count: count, size_bucket: sizeBucket, has_note: bool, fields_count: count },
+  'dropoff.upload_completed': { file_count: count, size_bucket: sizeBucket, has_note: bool, duration_ms: count },
+  'dropoff.upload_refused': { reason: dropoffRefusal },
+  'dropoff.opened': { listed: bool, fields_count: count, origin: oneOf('channel', 'console') },
+  'dropoff.paused': { origin: oneOf('channel', 'console') },
+  'dropoff.intake_accepted': { file_count: count, outcome: oneOf('accepted', 'failed') },
+  // `state` on the page is what the person saw; on a cancel it is what the
+  // Pedido was when staff stopped it. `missing_required` counts the required
+  // things still without an answer after the sending.
+  'pedido.created': { things_count: count, required_count: count, has_message: bool, life_days: count, close_when_complete: bool },
+  'pedido.page_viewed': { state: oneOf('form', 'ended', 'complete', 'not_found', 'key_mismatch'), signed_in: bool },
+  'pedido.upload_completed': { file_count: count, answer_count: count, size_bucket: sizeBucket, duration_ms: count, things_count: count, missing_required: count },
+  'pedido.upload_refused': { reason: pedidoRefusal },
+  'pedido.completed': { things_count: count },
+  'pedido.cancelled': { state: oneOf('not_opened', 'opened', 'partial', 'complete', 'closed', 'expired') },
   'marketing.language_switched': { surface: marketingSurface, from: uiLocale, to: uiLocale },
   // How far into a video the viewer got, once per milestone per page load.
   // `shape` is the cut that played (16:9 or 9:16); `muted` is whether the
   // sound was off when the milestone was reached.
   'marketing.video_progress': {
     surface: marketingSurface,
-    video: oneOf('trailer'),
+    video: marketingVideo,
     locale: uiLocale,
     shape: oneOf('h', 'v'),
     depth: oneOf('p25', 'p50', 'p75', 'p100'),
     muted: bool,
+  },
+  // Each thing a viewer does to a demo. `position_pct` is where in the clip
+  // it happened (0-100); `watched_ms` is the time it had played so far in this
+  // page load. `auto_pause` is the page pausing a clip scrolled out of view.
+  'marketing.video_interaction': {
+    surface: marketingSurface,
+    video: marketingVideo,
+    locale: uiLocale,
+    action: oneOf('play', 'pause', 'resume', 'seek', 'replay', 'ended', 'auto_pause', 'fullscreen', 'error'),
+    position_pct: count,
+    watched_ms: count,
+  },
+  // Sent once, when the page is hidden or closed. Visible time only: a tab
+  // left in the background does not count as reading.
+  'marketing.page_engagement': {
+    surface: marketingSurface,
+    locale: uiLocale,
+    engaged_ms: count,
+    max_depth_pct: count,
+    sections_seen: count,
+    videos_started: count,
+    videos_completed: count,
+    clicks: count,
   },
   nearby_token_registered: {},
   nearby_resolved: {},
@@ -702,7 +1173,9 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   },
 };
 
-const platformRule = oneOf('web', 'android', 'ios', 'agent', 'unknown');
+// `server` is an event no client caused: a scheduled job (a lapsed plan that
+// closes an organization).
+const platformRule = oneOf('web', 'android', 'ios', 'agent', 'server', 'unknown');
 
 function valid(rule: Rule, value: unknown): value is AnalyticsScalar {
   if (rule.type === 'uuid') return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -710,6 +1183,7 @@ function valid(rule: Rule, value: unknown): value is AnalyticsScalar {
   if (rule.type === 'number') {
     return typeof value === 'number' && Number.isFinite(value) && (rule.min === undefined || value >= rule.min);
   }
+  if (rule.type === 'pattern') return typeof value === 'string' && rule.re.test(value);
   return typeof value === 'string' && rule.values.has(value);
 }
 
@@ -734,7 +1208,63 @@ const PERSON_PROPERTY_RULES: Readonly<Record<string, Rule>> = {
   plan: oneOf('anon', 'free', 'pro', 'max'),
   locale: oneOf('es-AR', 'pt-BR', 'en'),
   storage_bytes: count,
+  // The domain of the account's email, never the address (see the privacy page).
+  email_domain: domain,
+  // The company: the email domain when it is a work address. Never set for a
+  // free or throwaway address.
+  org_domain: domain,
+  email_type: emailType,
+  // Last-touch campaign tags; the first touch goes in `$initial_utm_*` and
+  // `ft_utm_*`, once (`$set_once`).
+  ...utmProperties,
+  ...Object.fromEntries(UTM_KEYS.map((key) => [`$initial_${key}`, utmValue])),
+  ...ftUtmProperties,
+  // Where the first tagged visit landed (a masked route such as `/enterprise`)
+  // and the domain that referred it.
+  ft_landing_path: pattern(/^\/[a-z0-9:/_-]{0,80}$/),
+  ft_referring_domain: domain,
+  // Internal QA or a probe; set once, so a report can leave the person out.
+  is_test: bool,
+  // Set by the server at account creation (`account_created`).
+  account_type: accountType,
+  auth_method: authMethod,
+  first_platform: oneOf('web', 'android', 'ios', 'agent', 'unknown'),
+  created_at: isoTime,
 };
+
+const GROUP_PROPERTY_RULES: Readonly<Record<string, Rule>> = {
+  domain,
+  // PostHog shows `name` as the group's label. It is the domain: the display
+  // name is text a person typed, and the domain says the same thing.
+  name: domain,
+  created_at: isoTime,
+  plan: orgPlan,
+  seats: count,
+  trial_ends_at: isoTime,
+  // Set once the organization is closed (`plan: closed`).
+  closed_at: isoTime,
+  // Zas's own test organizations (zas.red), so group insights can leave them out.
+  is_test: bool,
+};
+
+/** The `organization` group's properties: a closed schema like the others. */
+export function sanitizeOrganizationGroupProperties(properties: unknown): AnalyticsProperties {
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return {};
+  const output: AnalyticsProperties = {};
+  for (const [key, value] of Object.entries(properties as Record<string, unknown>)) {
+    const rule = GROUP_PROPERTY_RULES[key];
+    if (rule && valid(rule, value)) output[key] = value;
+  }
+  return output;
+}
+
+/** The plan word the group carries, from the stored billing status. */
+export function organizationPlan(billingStatus: unknown): 'trial' | 'paid' | 'expired' | 'canceled' {
+  if (billingStatus === 'trial_expired') return 'expired';
+  if (billingStatus === 'cancelled' || billingStatus === 'suspended') return 'canceled';
+  if (billingStatus === 'active' || billingStatus === 'past_due') return 'paid';
+  return 'trial';
+}
 
 /** Person records have a smaller closed schema than events. */
 export function sanitizeAnalyticsPersonProperties(properties: unknown): AnalyticsProperties {

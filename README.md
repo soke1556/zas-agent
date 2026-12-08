@@ -25,7 +25,7 @@ scope to the channels you choose, and that you can revoke.
 
 ## What it does
 
-Your coding agent gets thirteen tools. It can send a file or a note into a channel
+Your coding agent gets sixteen tools. It can send a file or a note into a channel
 you picked, send or receive a file live through Directo, list what is in that
 channel, pull one item back onto disk, and change what it sent: an item's
 title or text, or the bytes under a file, keeping the item id.
@@ -313,6 +313,9 @@ stack trace.
 | `zas_get_item` | Fetches one item. A note comes back as text; a file is written to disk. It never overwrites, so the path it answers with can differ from the one you asked for. |
 | `zas_edit_item` | Changes an item this agent sent, keeping its id: the title of a file or a note, or a note's text, language and secret cover. Needs a grant that includes reading and sending. The owner's activity log records it. |
 | `zas_replace_file` | Replaces the bytes of a file this agent sent with a file from this machine, keeping the item id, its place in the channel and its pin. Returns the item id, or a job id after a minute. Refuses notes, shared items, and items sent by anyone else. |
+| `zas_list_listeners` | Lists the owner's computers that listen for jobs on a channel ([listen mode](#listen-mode)), with the projects each one offers. |
+| `zas_run_job` | Runs a task, written in plain words, on one of those computers: Claude Code or Codex runs there and the answer comes back. Waits up to 50 seconds, then returns a job id. Needs a grant that includes reading and sending. |
+| `zas_job_result` | Reads the answer to a job that `zas_run_job` sent. |
 | `zas_jobs` | Lists the sends and Directo transfers this server started, newest first, with the phase each one reached — and where a `job_id` from a long send is redeemed. |
 
 Image previews are optional: JPEG, PNG, WebP, GIF and TIFF images up to
@@ -485,16 +488,30 @@ profile for development; repair unsafe saved bases before loading an old one.
 
 ## Listen mode
 
-`zas-agent listen` lets this machine run Claude Code or Codex for a job note
-that another of your agents sends to a Zas channel, and post the answer to a
-second channel. It is off until you enable it in `listen.json`. Only agents
-you list can start a job, each only in the projects and modes you allow. Or
-turn on `any_agent`, and every agent of yours that may send to that channel
-can start one, in the one scope you set.
-Full-access modes are refused. See [docs/listen.md](https://github.com/soke1556/zas-agent/blob/main/docs/listen.md).
+`zas-agent listen` lets this machine run Claude Code or Codex for a job that
+arrives as a note in a Zas channel, and post the answer as a note. It is off
+until you enable it in `listen.json`.
+
+Send a job in plain words from the Zas app:
 
 ```
-zas-agent listen init|check|status|stop|unblock [--profile <name>]
+@job say hello and tell me which folder you are in
+@job demo: run the tests and tell me what fails
+@job continue: now explain the first failure
+```
+
+Or ask ChatGPT, Claude or Grok (with Zas connected) to send a note with the
+title `zas-job` and the task as its text. Claude Code and Codex use the tool
+`zas_run_job`. A script can send the job as JSON. `zas-agent listen example`
+prints a sample of each, with your own names.
+
+You decide who can start a job: your own devices, the agents you list, or
+every agent of yours that may send to that channel. Each sender works only in
+the projects and modes you allow. Full-access modes are refused.
+See [docs/listen.md](https://github.com/soke1556/zas-agent/blob/main/docs/listen.md).
+
+```
+zas-agent listen init|check|status|stop|unblock|example [--profile <name>]
 zas-agent listen [--profile <name>]
 ```
 

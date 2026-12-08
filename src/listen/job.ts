@@ -6,6 +6,8 @@
 
 export const JOB_TITLE = 'zas-job';
 export const RESULT_TITLE = 'zas-job-result';
+/** The note a listener posts about itself: how to send it a job. */
+export const LISTENER_TITLE = 'zas-listener';
 
 export const JOB_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{5,63}$/;
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -44,24 +46,41 @@ export function zonedTime(value: unknown): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+/** The job in a note's text, or the first thing that is wrong with it, in
+ *  words a sender can act on. The problem never repeats a value from the
+ *  note: only field names and the rule. */
+export function checkJob(text: string): { job: Job } | { problem: string } {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return { problem: 'the text is not valid JSON' }; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { problem: 'the text must be one JSON object' };
+  const o = value as Record<string, unknown>;
+  for (const key of Object.keys(o)) {
+    if (!JOB_KEYS.has(key)) return { problem: 'unknown field; a job has exactly these fields: ' + [...JOB_KEYS].join(', ') };
+  }
+  for (const key of JOB_KEYS) if (o[key] === undefined) return { problem: `the field "${key}" is missing` };
+  if (o.zas_job !== 1) return { problem: '"zas_job" must be the number 1' };
+  if (!OPS.includes(o.op as Op)) return { problem: '"op" must be "new" or "resume"' };
+  if (!PROVIDERS.includes(o.provider as Provider)) return { problem: '"provider" must be "claude" or "codex"' };
+  if (typeof o.job !== 'string' || !JOB_ID_RE.test(o.job)) {
+    return { problem: '"job" must be 6 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit' };
+  }
+  for (const key of ['workflow', 'machine', 'project', 'conversation']) {
+    if (typeof o[key] !== 'string' || !NAME_RE.test(o[key] as string)) {
+      return { problem: `"${key}" must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit` };
+    }
+  }
+  if (typeof o.prompt !== 'string' || o.prompt.length === 0 || o.prompt.includes('\0')) return { problem: '"prompt" must be text that is not empty' };
+  if (Buffer.byteLength(o.prompt, 'utf8') > PROMPT_MAX_BYTES) return { problem: `"prompt" is longer than ${PROMPT_MAX_BYTES} bytes` };
+  if (zonedTime(o.expires_at) === null) {
+    return { problem: '"expires_at" must be a time with a zone, for example 2026-12-08T18:00:00Z' };
+  }
+  return { job: o as unknown as Job };
+}
+
 /** The job in a note's text, or null for anything that is not exactly one. */
 export function parseJob(text: string): Job | null {
-  let value: unknown;
-  try { value = JSON.parse(text); } catch { return null; }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const o = value as Record<string, unknown>;
-  for (const key of Object.keys(o)) if (!JOB_KEYS.has(key)) return null;
-  if (o.zas_job !== 1) return null;
-  if (!OPS.includes(o.op as Op)) return null;
-  if (!PROVIDERS.includes(o.provider as Provider)) return null;
-  if (typeof o.job !== 'string' || !JOB_ID_RE.test(o.job)) return null;
-  for (const key of ['workflow', 'machine', 'project', 'conversation']) {
-    if (typeof o[key] !== 'string' || !NAME_RE.test(o[key] as string)) return null;
-  }
-  if (typeof o.prompt !== 'string' || o.prompt.length === 0 || o.prompt.includes('\0')) return null;
-  if (Buffer.byteLength(o.prompt, 'utf8') > PROMPT_MAX_BYTES) return null;
-  if (zonedTime(o.expires_at) === null) return null;
-  return o as unknown as Job;
+  const checked = checkJob(text);
+  return 'job' in checked ? checked.job : null;
 }
 
 export type ResultStatus =
@@ -81,6 +100,8 @@ export interface ResultBody {
   project?: string;
   conversation?: string;
   reason?: string;
+  /** What to change, in plain English, when the reason alone does not say. */
+  hint?: string;
   queued?: boolean;
   result?: string;
   truncated?: boolean;

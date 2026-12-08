@@ -103,6 +103,8 @@ export interface ListenConfig {
   projects: Record<string, ProjectConfig>;
   providers: Partial<Record<Provider, ProviderConfig>>;
   webhook?: WebhookConfig;
+  /** The language of answers to plain jobs. Absent: this machine's own. */
+  language?: 'en' | 'es' | 'pt';
 }
 
 export interface ConfigFs {
@@ -134,7 +136,7 @@ const TOP_KEYS = new Set([
   'allow_single_channel', 'poll_seconds', 'max_concurrent',
   'max_job_age_minutes', 'job_timeout_minutes', 'max_result_chars',
   'max_jobs_per_hour', 'owner_devices', 'any_agent', 'issuers', 'projects', 'providers',
-  'webhook',
+  'webhook', 'language',
 ]);
 
 const NUMBERS: Array<[keyof ListenConfig, number, number, number]> = [
@@ -387,6 +389,10 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     }
   }
 
+  if (o.language !== undefined && o.language !== 'en' && o.language !== 'es' && o.language !== 'pt') {
+    problems.push('language must be "en", "es" or "pt"');
+  }
+
   if (problems.length > 0) throw new ListenConfigError(problems);
   const config: ListenConfig = {
     enabled: o.enabled as boolean,
@@ -406,6 +412,7 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
     projects,
     providers,
     ...(webhook ? { webhook } : {}),
+    ...(o.language !== undefined ? { language: o.language as 'en' | 'es' | 'pt' } : {}),
   };
   return { config, warnings, hash: configHash(raw) };
 }

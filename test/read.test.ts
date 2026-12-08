@@ -210,7 +210,7 @@ describe('read', () => {
     expect(out.items[0]).toEqual({
       id: 'L1', kind: 'text', title: 'nota', name: 'nota', mime: 'text/plain',
       size: 'primera nota'.length, created_at: '2026-09-01T10:00:00.000Z',
-      by_agent: true, text: 'primera nota',
+      by_agent: true, agent: identity.agent_uid, text: 'primera nota',
     });
     expect(out.items[1].kind).toBe('file');
     expect(out.items[1].by_agent).toBe(false);

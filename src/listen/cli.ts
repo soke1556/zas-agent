@@ -7,6 +7,7 @@
 //   listen status   what the last run left in the state file
 //   listen stop     ask a running listener to stop
 //   listen unblock  let jobs use blocked projects again, after a check by hand
+//   listen example  show how to send a first job: plain words, an assistant, JSON
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
@@ -29,9 +30,10 @@ import { FolderLock, HEARTBEAT_MS, LockHeldError, readLock } from './lock.js';
 import { claudeSettings, EMPTY_MCP, runProcess } from './runner.js';
 import { emptyState, loadState, OPEN_PHASES, saveState, StateError, type BlockedProject, type ListenState } from './state.js';
 import { sendWebhook } from './webhook.js';
+import { detectLang, exampleLines, type Card } from './words.js';
 
-export type ListenSub = 'run' | 'init' | 'check' | 'status' | 'stop' | 'unblock';
-export const LISTEN_SUBS: readonly ListenSub[] = ['run', 'init', 'check', 'status', 'stop', 'unblock'];
+export type ListenSub = 'run' | 'init' | 'check' | 'status' | 'stop' | 'unblock' | 'example';
+export const LISTEN_SUBS: readonly ListenSub[] = ['run', 'init', 'check', 'status', 'stop', 'unblock', 'example'];
 
 export const LOG_FILE = 'listen.log';
 export const LOG_MAX_BYTES = 1024 * 1024;
@@ -293,6 +295,8 @@ export interface ListenCliDeps {
   configFs?: ConfigFs;
   aclDeps?: AclDeps;
   env?: NodeJS.ProcessEnv;
+  /** This package's version, for the listener's own note. */
+  version?: string;
 }
 
 function channelNames(config: ListenConfig) {
@@ -328,8 +332,37 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     }
     log(`Wrote ${paths.config}. It is disabled.`);
     log('Fill in issuers, projects and channels, set "enabled": true, then run "zas-agent listen check".');
+    log('To see how to send a first job (plain words, an assistant, or JSON), run "zas-agent listen example".');
     if (!claude) log('Claude Code was not found on PATH; add providers.claude.command by hand if you want it.');
     if (!codex) log('Codex was not found on PATH; add providers.codex.command by hand if you want it.');
+    return 0;
+  }
+
+  if (sub === 'example') {
+    // Works before the config is valid: a first look at the feature must not
+    // need a finished setup. The names come from the config when it reads.
+    let card: Card = {
+      zas_listener: 1, machine: machineName(), listener: '', version: deps.version ?? '', at: '',
+      inbox: 'Jobs', results: 'Job results',
+      projects: { demo: { providers: ['claude'], writes: false } },
+      accepts: { owner_devices: true, any_agent: true, issuers: 0 },
+    };
+    try {
+      const { config } = loadConfig(paths, fs);
+      card = {
+        ...card,
+        machine: config.machine, inbox: config.inbox, results: config.results,
+        projects: Object.fromEntries(Object.entries(config.projects).map(([name, p]) => [name, {
+          providers: PROVIDERS.filter((provider) => config.providers[provider] && (provider === 'claude' ? p.claude : p.codex)),
+          writes: isWriteMode(p, 'claude') || isWriteMode(p, 'codex'),
+        }])),
+        accepts: { owner_devices: config.owner_devices.allowed, any_agent: config.any_agent.allowed, issuers: config.issuers.length },
+      };
+    } catch {
+      log('No valid listen.json yet: these samples use placeholder names. Run "zas-agent listen init" first.');
+      log('');
+    }
+    for (const line of exampleLines(card, Date.now())) log(line);
     return 0;
   }
 
@@ -471,6 +504,8 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
     nodePath: process.execPath,
     env,
     uuid: randomUUID,
+    lang: config.language ?? detectLang(env, Intl.DateTimeFormat().resolvedOptions().locale),
+    card: { version: deps.version ?? '' },
     ...(config.webhook ? { webhook: (payload: Record<string, unknown>) => sendWebhook(config.webhook!, payload, { env }) } : {}),
   });
 
@@ -488,6 +523,8 @@ export async function runListen(sub: ListenSub, profile: string, deps: ListenCli
   beat.unref();
 
   logger('started', { machine: config.machine, pid: process.pid });
+  log(`Listening. To send a first job, write a note in the channel "${config.inbox}": @job say hello`);
+  log('More samples: "zas-agent listen example".');
   try {
     listener.recover();
     let failures = 0;

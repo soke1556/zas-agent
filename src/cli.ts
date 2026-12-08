@@ -115,6 +115,7 @@ const USAGE = [
   '                 [--kind claude_code|codex|other] [--host <name>] [--no-open]',
   '  zas-agent listen [--profile <name>]         run jobs sent to this machine (off until listen.json enables it)',
   '  zas-agent listen init|check|status|stop|unblock  set up, check, inspect, stop or unblock listen mode',
+  '  zas-agent listen example                    show how to send a first job (plain words, an assistant, JSON)',
   '  zas-agent telemetry [on|off]                say what this machine reports, or change it',
   '  zas-agent updates [on|off]                  show or change automatic updates',
   '  zas-agent update                            stage the latest release for the next launch',
@@ -198,7 +199,7 @@ export async function main(argv: string[], log: (line: string) => void = (l) => 
   }
 
   if (args.command === 'listen') {
-    return runListen(args.listen ?? 'run', args.profile, { log });
+    return runListen(args.listen ?? 'run', args.profile, { log, version: agentVersion() });
   }
 
   if (args.command === 'pair') {
