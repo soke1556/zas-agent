@@ -20,6 +20,17 @@ const WRITE_MODES = new Set<string>(['acceptEdits', 'workspace-write']);
  *  access, whatever the config says. */
 const REFUSED_MODES = new Set<string>(['bypassPermissions', 'danger-full-access']);
 
+/** The form of an agent uid. `owner`, the issuer id of a person's own
+ *  device, is too short to match, so the two can never be confused. */
+export const AGENT_UID_RE = /^[A-Za-z0-9_-]{6,128}$/;
+/** Names that must never become a key of the state's maps. */
+const RESERVED_UIDS = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProperty', 'toString', 'valueOf']);
+
+/** Whether a uid may name an issuer. */
+export function isAgentUid(value: unknown): value is string {
+  return typeof value === 'string' && AGENT_UID_RE.test(value) && !RESERVED_UIDS.has(value);
+}
+
 /** An environment variable name a provider may receive. */
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
@@ -335,7 +346,7 @@ export function parseConfig(raw: string, fs: ConfigFs): ParsedConfig {
       const where = `issuers[${i}]`;
       if (!isObject(entry)) { problems.push(`${where} must be an object`); return; }
       unknownKeys(entry, ['agent_uid', 'label', 'projects', 'providers', 'ops', 'allow_write'], where, problems);
-      if (typeof entry.agent_uid !== 'string' || !/^[A-Za-z0-9_-]{6,128}$/.test(entry.agent_uid)) {
+      if (!isAgentUid(entry.agent_uid)) {
         problems.push(`${where}.agent_uid is not a valid agent id`);
         return;
       }

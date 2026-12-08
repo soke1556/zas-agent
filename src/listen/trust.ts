@@ -2,7 +2,7 @@
 // tests can walk every refusal without a server. The order matters: the checks
 // that need no decryption come first, and a row from anyone who is not a
 // trusted issuer never earns a reply.
-import { isWriteMode, type ListenConfig, type Scope } from './config.js';
+import { isAgentUid, isWriteMode, type ListenConfig, type Scope } from './config.js';
 import {
   JOB_TITLE, parseJob, zonedTime, type Job,
 } from './job.js';
@@ -54,7 +54,11 @@ export function assessRow(row: InboxRow, config: ListenConfig, ownerUid: string,
     // Not listed. With `any_agent` on, the server's word that this agent of
     // the account wrote the row is enough, and its Send grant on the inbox is
     // checked before a launch like any issuer's (check 13).
-    if (!config.any_agent.allowed || row.agent === '') return { kind: 'ignore', reason: 'unlisted_agent' };
+    if (!config.any_agent.allowed) return { kind: 'ignore', reason: 'unlisted_agent' };
+    // The uid becomes an issuer id: a key in the state, and the name the
+    // grant is read by. Anything that is not a plain agent uid is dropped, so
+    // it can never equal OWNER_ISSUER, which skips the grant check.
+    if (!isAgentUid(row.agent) || row.agent === OWNER_ISSUER) return { kind: 'ignore', reason: 'bad_agent_uid' };
     return { kind: 'issuer', issuer: { id: row.agent, label: `agent ${row.agent}`, scope: config.any_agent } };
   }
   if (!config.owner_devices.allowed) return { kind: 'ignore', reason: 'owner_device_off' };

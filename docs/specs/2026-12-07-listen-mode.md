@@ -85,7 +85,10 @@ A job runs only if every check below passes. Each check fails closed.
      own uid; or
    - (0.13.3) the row's `agent` is any other uid that is not this listener's
      own, and `any_agent.allowed` is true. Default: false. The server sets
-     `agent` and `sender`, so this is an agent of the same account. Check 13
+     `agent` and `sender`, so this is an agent of the same account. The uid
+     must have the form of an agent uid (6 to 128 letters, digits, `_` or
+     `-`); any other value is dropped, so it can never equal `owner`, the
+     issuer id of a person's device, which skips check 13. Check 13
      then decides: the agent's own grant on the inbox must be active with
      send. See R10; or
    - the row has no `agent` (a person's own device) and
