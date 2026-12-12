@@ -1,6 +1,6 @@
 {
   "repository": "soke1556/zas.web",
-  "commit": "38e75bf306d2e6a6fbfc1c5733f46ba2b74dc3b0",
+  "commit": "f29d7ad738e1844490ec477778139688924c6189",
   "files": {
     "src/shared/agent-snippets.ts": "502fc3dcb24c3fe51cc45391940f75aec3763654",
     "src/shared/agent.ts": "24464ab8f8b63b764e4b8b9ea7f88150e6c42676",
@@ -17,7 +17,7 @@
     "src/shared/manifest.ts": "afb05dc3c1b9c57adb569243d98bed951cfa979c",
     "src/shared/mle.ts": "4b63a77522af39557cbb891982666b414c5af4aa",
     "src/shared/oprf.ts": "9e471ca7adc12923dd01d7e1d758146ca1f34014",
-    "src/shared/product-analytics.ts": "7680518ecd714d75c8b415fd6e78f12e42242ea3",
+    "src/shared/product-analytics.ts": "ec9e5656d10795433030e131747674ffe2728ab2",
     "src/shared/sharedchannel.ts": "f222735389bab6e5b5a4ad6658cb95fbc6708587",
     "src/shared/voprf.ts": "e04c6818e9ba462fdb004baa171d445dec9aa869",
     "test/fixtures/filename-v1.json": "878c22325f77c4599d1c0aeb3edc4d883d29c44d",

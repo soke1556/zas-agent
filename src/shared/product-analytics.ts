@@ -74,6 +74,11 @@ export const ENTERPRISE_LIFECYCLE_EVENTS = [
   'enterprise.subscription_changed',
   'enterprise.subscription_canceled',
   'enterprise.payment_failed',
+  // Revenue lifecycle for the acquisition funnel. The `enterprise.subscription_*`
+  // events above stay; these are the names a landing → paid query sums.
+  'subscription_activated',
+  'subscription_renewed',
+  'subscription_canceled',
   'enterprise.ai_approval_configured',
   'enterprise.agent_revoked',
 ] as const;
@@ -119,6 +124,100 @@ export function normalizeUtmValue(raw: unknown): string | null {
 
 /** A bare domain (`qubika.com`). Same shape as the Enterprise claim rule. */
 export const ANALYTICS_DOMAIN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Where a visitor came from, reduced to a channel. Never the referring URL. */
+export const ACQUISITION_CHANNELS = ['search', 'ai_assistant', 'social', 'direct', 'other'] as const;
+export type AcquisitionChannel = (typeof ACQUISITION_CHANNELS)[number];
+
+const PUBLIC_LANDING_ROUTES = [
+  '/plans', '/enterprise', '/partners', '/partners/terms', '/faq', '/compare',
+  '/pastebin-alternative', '/universal-clipboard', '/ai-file-sharing',
+  '/claude-code-file-sharing', '/privacy', '/terms', '/refunds',
+];
+const PRIVATE_LANDING_PREFIXES = new Set(['a', 'c', 'j', 'n', 's', 'v']);
+const ANALYTICS_LANDING_PATHS = ['', '/en', '/pt'].flatMap((prefix) => [
+  prefix || '/',
+  ...PUBLIC_LANDING_ROUTES.map((route) => `${prefix}${route}`),
+  `${prefix}/:id`,
+  ...[...PRIVATE_LANDING_PREFIXES].map((route) => `${prefix}/${route}/:id`),
+]).concat('/que-es-zas-red', '/en/what-is-zas-red', '/pt/o-que-e-zas-red');
+const KNOWN_ANALYTICS_LANDINGS = new Set(ANALYTICS_LANDING_PATHS);
+
+/** Accept a pathname and retain only known pages and redacted route shapes. */
+export function normalizeAnalyticsLandingPath(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !/^\/(?!\/)[^?#\s\\]{0,1024}$/.test(raw)) return undefined;
+  const path = raw.replace(/\/+$/, '') || '/';
+  if (KNOWN_ANALYTICS_LANDINGS.has(path)) return path;
+
+  const [, first, next] = path.split('/');
+  const locale = first === 'en' || first === 'pt' ? `/${first}` : '';
+  const route = locale ? next : first;
+  return PRIVATE_LANDING_PREFIXES.has(route) ? `${locale}/${route}/:id` : `${locale}/:id`;
+}
+
+/** Assistants that cite or send people to a page. Checked before search, so
+ *  `gemini.google.com` is not Google search and `copilot.microsoft.com` is not Bing. */
+const AI_ASSISTANT_HOSTS = [
+  'chatgpt.com', 'chat.openai.com', 'perplexity.ai', 'claude.ai',
+  'gemini.google.com', 'copilot.microsoft.com', 'grok.com',
+];
+
+function hostIs(host: string, root: string): boolean {
+  return host === root || host.endsWith(`.${root}`);
+}
+
+function isAiAssistantHost(host: string): boolean {
+  return AI_ASSISTANT_HOSTS.some((root) => hostIs(host, root));
+}
+
+function isSearchHost(host: string): boolean {
+  if (host === 'google.com' || host.endsWith('.google.com') || host.startsWith('google.') || host.includes('.google.')) return true;
+  if (host === 'yahoo.com' || host.startsWith('yahoo.') || host.includes('.yahoo.')) return true;
+  if (host.startsWith('yandex.') || host.includes('.yandex.') || host === 'yandex.com' || host === 'yandex.ru') return true;
+  return ['bing.com', 'duckduckgo.com', 'ecosia.org', 'baidu.com', 'brave.com', 'search.brave.com']
+    .some((root) => hostIs(host, root));
+}
+
+function isSocialHost(host: string): boolean {
+  if (host === 'x.com' || host.endsWith('.x.com') || host === 't.co' || host.endsWith('.t.co')) return true;
+  return [
+    'facebook.com', 'instagram.com', 'twitter.com', 'linkedin.com', 'reddit.com',
+    'whatsapp.com', 'telegram.org', 'telegram.me', 't.me', 'tiktok.com',
+    'youtube.com', 'youtu.be', 'news.ycombinator.com',
+  ].some((root) => hostIs(host, root));
+}
+
+/** The registrable host of an external referrer, or null. `www.` is dropped.
+ *  A same-origin referrer, a path, and anything that is not a domain are dropped:
+ *  the path of a search or a private route is not kept. */
+export function externalReferrerDomain(referrer: string, origin?: string): string | null {
+  if (!referrer) return null;
+  let host = referrer.trim().toLowerCase();
+  if (host.includes('://') || host.startsWith('//')) {
+    let url: URL;
+    try { url = new URL(referrer); } catch { return null; }
+    if (origin && url.origin === origin) return null;
+    host = url.hostname.toLowerCase();
+  }
+  host = host.replace(/^www\./, '').replace(/\.$/, '');
+  return ANALYTICS_DOMAIN.test(host) ? host : null;
+}
+
+/** Channel of a referrer URL or a bare domain. Empty and same-origin are `direct`. */
+export function acquisitionChannel(referrer: string, origin?: string): AcquisitionChannel {
+  if (!referrer) return 'direct';
+  if (origin) {
+    try {
+      if (new URL(referrer).origin === origin) return 'direct';
+    } catch { /* a bare domain has no origin to compare */ }
+  }
+  const host = externalReferrerDomain(referrer, origin);
+  if (!host) return referrer.trim() ? 'other' : 'direct';
+  if (isAiAssistantHost(host)) return 'ai_assistant';
+  if (isSearchHost(host)) return 'search';
+  if (isSocialHost(host)) return 'social';
+  return 'other';
+}
 
 /** The domain of an email address, or null. Never the address itself. */
 export function emailDomainOf(email: unknown): string | null {
@@ -221,6 +320,11 @@ export const PRODUCT_EVENTS = [
   'invite_system_sheet_opened',
   'invite_joined',
   'invite_converted',
+  // Invitation prompts. Client only, and only on ordinary routes: /j/ and /s/
+  // never send them. `surface` is a closed place name, never a channel.
+  'invite_prompt_shown',
+  'invite_prompt_clicked',
+  'invite_prompt_dismissed',
   'channel.invite_preview',
   'channel.invite_accept',
   'channel.invite_signin',
@@ -232,6 +336,8 @@ export const PRODUCT_EVENTS = [
   'enterprise.invite_accept',
   'enterprise.invite_admin',
   'enterprise.signin',
+  // The Paddle overlay opened. Client only; the webhook owns what was charged.
+  'checkout_started',
   'enterprise.alpha_waitlist',
   'enterprise.alpha_access',
   // `enterprise.org_create` (web) was retired on 2026-12-04: the server's
@@ -438,6 +544,16 @@ const trafficProperties: Readonly<Record<string, Rule>> = { is_bot: bool, is_tes
 const orgProperties: Readonly<Record<string, Rule>> = { org_id: uuid, org_domain: domain, is_test: bool };
 const accountType = oneOf('anonymous', 'named');
 const authMethod = oneOf('anonymous', 'email', 'google', 'apple', 'other');
+const acquisitionChannelRule = oneOf(...ACQUISITION_CHANNELS);
+const landingPathRule = oneOf(...ANALYTICS_LANDING_PATHS);
+/** First touch kept from the first page: campaign tags, the masked landing
+ *  route, the referring domain, and its channel. */
+const firstTouchProperties: Readonly<Record<string, Rule>> = {
+  ...ftUtmProperties,
+  ft_referring_domain: domain,
+  ft_landing_path: landingPathRule,
+  ft_channel: acquisitionChannelRule,
+};
 /** What `account_created` and `account_upgraded` may carry. An anonymous
  *  account has only `account_type`, `auth_method`, `is_test` and the platform:
  *  it is counted under a random one-time id, never its session id. */
@@ -448,11 +564,21 @@ const accountProperties: Readonly<Record<string, Rule>> = {
   email_type: emailType,
   org_domain: domain,
   is_test: bool,
-  ...ftUtmProperties,
-  ft_referring_domain: domain,
+  ...firstTouchProperties,
+};
+const billingInterval = oneOf('day', 'week', 'month', 'year');
+const currencyCode = pattern(/^[A-Z]{3}$/);
+/** What a Paddle charge is allowed to say. `plan` here is the product
+ *  (`enterprise`), not the storage plan and not the organization group plan. */
+const paymentProperties: Readonly<Record<string, Rule>> = {
+  ...orgProperties,
+  ...firstTouchProperties,
+  plan: oneOf('enterprise'),
+  interval: billingInterval,
+  amount: count,
+  currency: currencyCode,
 };
 const paddleTransactionId = pattern(/^txn_[a-z0-9]{10,40}$/);
-const currencyCode = pattern(/^[A-Z]{3}$/);
 const shareIdRule = pattern(/^[0-9a-f]{32}$/);
 const shareOwnerKind = oneOf('personal', 'organization', 'partners');
 const shareKind = oneOf('video', 'audio', 'image', 'pdf', 'file', 'text');
@@ -497,7 +623,7 @@ const dropoffRefusal = oneOf(
   'too_many_files', 'paused', 'closed', 'key_mismatch', 'network', 'other',
 );
 const pedidoRefusal = oneOf('try_later', 'file_too_large', 'too_many_files', 'ended', 'pedido_full', 'key_mismatch', 'network', 'other');
-const marketingSurface = oneOf('home', 'plans', 'enterprise', 'app', 'clipboard_guide', 'ai_files', 'claude_code', 'partners', 'partner_terms');
+const marketingSurface = oneOf('home', 'plans', 'enterprise', 'app', 'clipboard_guide', 'ai_files', 'claude_code', 'what_is', 'partners', 'partner_terms');
 
 /** The ten demos on /universal-clipboard, named apart from their files and
  *  from the section ids, which differ by language. */
@@ -550,15 +676,16 @@ const marketingPlacement = oneOf('nav', 'hero', 'band', 'fit', 'billing', 'signi
 const marketingVideo = oneOf('trailer', ...GUIDE_DEMOS);
 
 /** How the visitor arrived, in buckets. Never the referring URL: a full
- *  referrer is a browsing history, and the only thing worth knowing is which
- *  of these five it was.
+ *  referrer is a browsing history. `ai_assistant` is the assistants in
+ *  `ACQUISITION_CHANNELS`; `internal` is a same-site referrer, which `channel`
+ *  calls `direct`.
  *
- *  The property it fills is called `arrival`, not `referrer`, and the name is
- *  load-bearing. The browser sanitizer puts every property whose name matches
- *  /url|path|referr/ through the URL mask, which fails closed: `search` came
- *  out the other side as `/:id`, and four of these five words collapsed into
- *  one. A bucket is not a URL, so it must not be named like one. */
-const arrivalKind = oneOf('direct', 'internal', 'search', 'social', 'other');
+ *  The property is called `arrival`, not `referrer`. The browser sanitizer
+ *  puts every property whose name matches /url|path|referr/ through the URL
+ *  mask, which fails closed: `search` came out as `/:id`. A bucket is not a
+ *  URL, so it must not be named like one. `channel` is the same idea without
+ *  `internal`. */
+const arrivalKind = oneOf('direct', 'internal', 'search', 'ai_assistant', 'social', 'other');
 
 const uiLocale = oneOf('es-AR', 'pt-BR', 'en');
 
@@ -739,8 +866,27 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   invite_link_copied: {},
   invite_qr_shown: {},
   invite_system_sheet_opened: {},
-  invite_joined: {},
-  invite_converted: {},
+  invite_joined: {
+    // The same flag that decides the pin: true only on this account's first
+    // shared-channel join. A later join, and a join by someone who already
+    // had Zas, is false, so those do not count toward k.
+    new_to_zas: bool,
+    // Roster size before the join. Omitted for a hidden roster.
+    member_count_bucket: oneOf('1', '2', '3-5', '6+'),
+  },
+  invite_converted: {
+    new_to_zas: bool,
+    member_count_bucket: oneOf('1', '2', '3-5', '6+'),
+  },
+  invite_prompt_shown: {
+    surface: oneOf('first_channel', 'post_send', 'empty_state', 'share_sheet', 'settings', 'pin_modal', 'expiry_nudge', 'anon_viewer'),
+  },
+  invite_prompt_clicked: {
+    surface: oneOf('first_channel', 'post_send', 'empty_state', 'share_sheet', 'settings', 'pin_modal', 'expiry_nudge', 'anon_viewer'),
+  },
+  invite_prompt_dismissed: {
+    surface: oneOf('first_channel', 'post_send', 'empty_state', 'share_sheet', 'settings', 'pin_modal', 'expiry_nudge', 'anon_viewer'),
+  },
   'channel.invite_preview': {
     outcome: oneOf('ready', 'unavailable', 'missing_key'),
     signed_in: bool,
@@ -873,6 +1019,13 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   // cancellation scheduled for the end of the period, true once it has ended.
   'enterprise.subscription_canceled': { ...orgProperties, effective: bool, seats: count, plan: orgPlan },
   'enterprise.payment_failed': { ...orgProperties, seats: count, amount_usd: count },
+  // Acquisition revenue. `amount` is in `currency` (major units). Activation
+  // uses the subscription price times seats; a renewal uses the charged total.
+  // Sum the two. Do not also sum `enterprise.subscription_paid`.
+  'checkout_started': { ...firstTouchProperties, ...trafficProperties, plan: oneOf('enterprise') },
+  'subscription_activated': paymentProperties,
+  'subscription_renewed': paymentProperties,
+  'subscription_canceled': { ...paymentProperties, effective: bool },
   'enterprise.ai_approval_configured': { ...orgProperties, enabled: bool },
   'enterprise.agent_revoked': { ...orgProperties, grants: count },
   'enterprise.workspace_opened': { role: enterpriseRole, first_visit: bool },
@@ -1013,8 +1166,9 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
   'direct.fallback_aborted': {},
   'direct.too_big': { size_bucket: sizeBucket },
   'direct.saved_to_channel': { from: oneOf('waiting', 'failed'), size_bucket: sizeBucket },
-  'agent.pair_opened': { agent_kind: agentKind, protocol: count, replaces: bool },
+  'agent.pair_opened': { ...firstTouchProperties, agent_kind: agentKind, protocol: count, replaces: bool },
   'agent.pair_approved': {
+    ...firstTouchProperties,
     agent_kind: agentKind,
     destination: oneOf('new_channel', 'existing'),
     channels: count,
@@ -1030,6 +1184,7 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
     ),
   },
   'agent.paired': {
+    ...firstTouchProperties,
     agent_kind: agentKind,
     destination: oneOf('new_channel', 'existing'),
     channels: count,
@@ -1056,7 +1211,7 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
     ...utmProperties,
     // First touch too, so a funnel that starts with the visit can be split
     // by the campaign that first brought the browser (`ft_utm_campaign`).
-    ...ftUtmProperties,
+    ...firstTouchProperties,
     ...trafficProperties,
     surface: marketingSurface,
     locale: uiLocale,
@@ -1066,6 +1221,10 @@ const EVENT_PROPERTY_RULES: Record<ProductEvent, Readonly<Record<string, Rule>>>
     prefixed: bool,
     signed_in: bool,
     arrival: arrivalKind,
+    // This visit's referrer, as a channel and a domain. `$referrer` cannot
+    // carry it: the URL mask reduces every external origin-only referrer to `/`.
+    channel: acquisitionChannelRule,
+    referring_domain: domain,
   },
   'partner.apply_started': { ...utmProperties, ...ftUtmProperties, ...trafficProperties, founding_open: bool },
   'partner.apply_submitted': partnerProperties,
@@ -1205,7 +1364,10 @@ export function sanitizeProductEventProperties(
 }
 
 const PERSON_PROPERTY_RULES: Readonly<Record<string, Rule>> = {
-  plan: oneOf('anon', 'free', 'pro', 'max'),
+  // Storage plan, plus `enterprise` while this person owns a live Paddle
+  // subscription. The webhook sets `enterprise`; a cancellation sets `free`.
+  // The web client does not write `free`, or it would wipe `enterprise`.
+  plan: oneOf('anon', 'free', 'pro', 'max', 'enterprise'),
   locale: oneOf('es-AR', 'pt-BR', 'en'),
   storage_bytes: count,
   // The domain of the account's email, never the address (see the privacy page).
@@ -1219,10 +1381,11 @@ const PERSON_PROPERTY_RULES: Readonly<Record<string, Rule>> = {
   ...utmProperties,
   ...Object.fromEntries(UTM_KEYS.map((key) => [`$initial_${key}`, utmValue])),
   ...ftUtmProperties,
-  // Where the first tagged visit landed (a masked route such as `/enterprise`)
-  // and the domain that referred it.
-  ft_landing_path: pattern(/^\/[a-z0-9:/_-]{0,80}$/),
+  // Where the first page landed (a masked route such as `/enterprise`),
+  // the domain that referred it, and that domain's channel.
+  ft_landing_path: landingPathRule,
   ft_referring_domain: domain,
+  ft_channel: acquisitionChannelRule,
   // Internal QA or a probe; set once, so a report can leave the person out.
   is_test: bool,
   // Set by the server at account creation (`account_created`).

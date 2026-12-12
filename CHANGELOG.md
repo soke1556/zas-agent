@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-12
+
+### Fixed
+
+- Listener discovery now finds cards beyond the newest 50 channel items.
+  Job routing and result verification can use those older cards, and
+  conflicting claims to the same machine are detected across pages.
+
 ## [0.14.0] - 2026-12-08
 
 ### Added
@@ -514,7 +522,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two separate identities that cannot read each other's keys.
 - Install snippets for Claude Code and Codex, printed by `zas-agent pair`.
 
-[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/soke1556/zas-agent/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/soke1556/zas-agent/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/soke1556/zas-agent/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/soke1556/zas-agent/compare/v0.13.1...v0.13.2
