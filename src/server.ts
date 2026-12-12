@@ -23,7 +23,7 @@ import {
 } from './listen/remote.js';
 import { openInBrowser } from './open.js';
 import { runPair } from './pair.js';
-import { getItem, listItems } from './read.js';
+import { getItem, listAgentNotes, listItems } from './read.js';
 import { sendFile, sendNote, type SendContext } from './send.js';
 import { kindForProfile, packageName, pairSnippet } from './snippets.js';
 import { report, telemetryLine, toolCallProperties } from './telemetry.js';
@@ -571,7 +571,8 @@ ${formatDirectDiagLines(job.diag).join('\n')}`) };
     const c = ctx();
     return {
       selfUid: c.identity.agent_uid,
-      list: async (channel) => (await listItems(c, channel, 50)).items,
+      listNotes: (channel, titles) => listAgentNotes(c, channel, titles),
+      listRecent: async (channel) => (await listItems(c, channel, 50)).items,
       send: async (note) => (await sendNote(c, note)).link_id,
       now: Date.now,
       sleep: delay,

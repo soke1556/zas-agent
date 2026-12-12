@@ -104,9 +104,9 @@ before, whatever a note in the channel says.
 
 `src/listen/remote.ts`, registered in `src/server.ts`:
 
-- `zas_list_listeners`: reads the newest 50 notes of a channel and returns
-  the newest `zas-listener` note of each machine. It takes only notes that an
-  agent sent.
+- `zas_list_listeners` reads the channel in pages of 50 and returns each
+  machine's newest `zas-listener` card. The card must name the agent that
+  sent it. Cards from different agents claiming one machine flag a conflict.
 - `zas_run_job`: picks the listener and the project (the only one, or the
   named one), sends a JSON job, and reads the channel every 4 seconds for at
   most 50 seconds. It refuses to send when this agent is the listener.

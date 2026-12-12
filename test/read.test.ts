@@ -9,7 +9,7 @@ import { assignChannelKey, mintChannelKey } from '../src/shared/sharedchannel.js
 import type { ZasClient } from '../src/client.js';
 import { ZasError } from '../src/errors.js';
 import { defaultEndpoints, newKeyMaterial, type Identity, type RemoteGrant } from '../src/identity.js';
-import { getItem, listItems, loadItem } from '../src/read.js';
+import { getItem, listAgentNotes, listItems, loadItem } from '../src/read.js';
 import type { SendContext } from '../src/send.js';
 
 const keys = newKeyMaterial();
@@ -245,6 +245,68 @@ describe('read', () => {
     });
   });
 
+  it('finds older agent notes across a full page of unreadable links and tied timestamps', async () => {
+    const timestampValue = '2026-09-01T10:00:00.123456Z';
+    const created = { created_at: { timestampValue } };
+    const agent = { agent: { stringValue: identity.agent_uid } };
+    const card = { manifest_enc: { stringValue: sealedOf(note('workstation', { title: 'zas-listener' })) } };
+    const unrelated = { manifest_enc: { stringValue: sealedOf(note('deployment complete')) } };
+    const fullPage = (first: number, fields: Record<string, unknown>) =>
+      Array.from({ length: 50 }, (_, i) => linkDoc(String(first - i), { ...created, ...agent, ...fields }));
+    const { manifest } = await fileItem(new TextEncoder().encode('report'));
+    manifest.title = 'zas-listener';
+    const finalPage = [
+      linkDoc('199', { ...created, ...agent, ...card }),
+      linkDoc('198', { ...created, ...card }),
+      linkDoc('197', { ...created, ...agent, manifest_enc: { stringValue: sealedOf(manifest) } }),
+      linkDoc('196', { ...created, ...agent, ...card, expires_at: { timestampValue: '2000-01-01T00:00:00Z' } }),
+      linkDoc('195', { ...created, ...agent, ...card, bar: { booleanValue: true } }),
+      linkDoc('194', { ...created, ...agent, manifest_enc: { stringValue: sealedOf(note('answer', { title: 'zas-job-result' })) } }),
+    ];
+    const pages = [fullPage(299, unrelated), fullPage(249, { manifest_enc: { stringValue: 'unreadable' } }), finalPage];
+    const server = fakeServer({ runQuery: async () => {
+      const page = pages.shift();
+      if (!page) throw new Error('unexpected query after the final page');
+      return page;
+    } });
+
+    const notes = await listAgentNotes(ctxOf(server.client), 'ch1', ['zas-listener', 'zas-job-result']);
+
+    expect(notes.map(({ id, title, agent }) => ({ id, title, agent }))).toEqual([
+      { id: '199', title: 'zas-listener', agent: identity.agent_uid },
+      { id: '194', title: 'zas-job-result', agent: identity.agent_uid },
+    ]);
+    expect(server.queries).toHaveLength(3);
+    for (const { query } of server.queries) {
+      expect(query).toMatchObject({
+        orderBy: ['created_at', '__name__'].map(fieldPath => ({ field: { fieldPath }, direction: 'DESCENDING' })),
+        limit: 50,
+      });
+    }
+    expect(server.queries[0].query.startAt).toBeUndefined();
+    for (const [index, id] of ['250', '200'].entries()) {
+      expect(server.queries[index + 1].query.startAt).toEqual({
+        before: false, values: [{ timestampValue }, { referenceValue: `${DOC_ROOT}/accounts/${identity.owner_uid}/channels/ch1/links/${id}` }],
+      });
+    }
+  });
+
+  it('rejects an incomplete discovery when read access is revoked between pages', async () => {
+    const fields = {
+      agent: { stringValue: identity.agent_uid },
+      manifest_enc: { stringValue: sealedOf(note('workstation', { title: 'zas-listener' })) },
+      created_at: { timestampValue: '2026-09-01T10:00:00Z' },
+    };
+    const server = fakeServer();
+    server.firestoreRunQuery
+      .mockResolvedValueOnce(Array.from({ length: 50 }, (_, i) => linkDoc(String(99 - i), fields)))
+      .mockRejectedValueOnce(new ZasError('http_403', 403));
+
+    await expect(listAgentNotes(ctxOf(server.client), 'ch1', ['zas-listener']))
+      .rejects.toMatchObject({ code: 'read_forbidden', status: 403 });
+    expect(server.firestoreRunQuery).toHaveBeenCalledTimes(2);
+  });
+
   it('reads a channel of somebody else where that channel lives', async () => {
     // The links of a shared channel sit under the account that created it, not
     // under the account whose agent this is. Reading its own account's copy
@@ -279,6 +341,9 @@ describe('read', () => {
     const server = fakeServer({ grants: [grant({ read: false })] });
 
     await expect(listItems(ctxOf(server.client), 'ch1')).rejects.toMatchObject({
+      code: 'read_forbidden', status: 403,
+    });
+    await expect(listAgentNotes(ctxOf(server.client), 'ch1', ['zas-listener'])).rejects.toMatchObject({
       code: 'read_forbidden', status: 403,
     });
     expect(server.firestoreRunQuery).not.toHaveBeenCalled();

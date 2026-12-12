@@ -21,8 +21,10 @@ export interface RemoteNote {
 export interface RemoteDeps {
   /** This agent's own uid: a listener never runs its own notes. */
   selfUid: string;
-  /** The newest notes of a channel, newest first. */
-  list(channel: string | undefined): Promise<RemoteNote[]>;
+  /** Matching agent notes across the channel, newest first. */
+  listNotes(channel: string | undefined, titles: readonly string[]): Promise<RemoteNote[]>;
+  /** The newest items, used when polling for a job just sent to a known listener. */
+  listRecent(channel: string | undefined): Promise<RemoteNote[]>;
   /** Sends a job note; answers with the item id. */
   send(note: { text: string; title: string; channel: string | undefined }): Promise<string>;
   now(): number;
@@ -85,7 +87,7 @@ export function listenersIn(notes: RemoteNote[], selfUid: string): ListenerInfo[
 }
 
 export async function listListeners(deps: RemoteDeps, channel: string | undefined): Promise<ListenerInfo[]> {
-  return listenersIn(await deps.list(channel), deps.selfUid);
+  return listenersIn(await deps.listNotes(channel, [LISTENER_TITLE]), deps.selfUid);
 }
 
 /** The answers to a job. An answer counts only when the agent that sent the
@@ -164,7 +166,10 @@ function answerOf(job: string, bodies: ResultBody[]): JobAnswer {
 export async function jobResult(
   deps: RemoteDeps, channel: string | undefined, job: string, sentTo?: string,
 ): Promise<JobAnswer> {
-  return answerOf(job, resultsFor(await deps.list(channel), job, deps.selfUid, sentTo));
+  const notes = sentTo === undefined
+    ? await deps.listNotes(channel, [LISTENER_TITLE, RESULT_TITLE])
+    : await deps.listRecent(channel);
+  return answerOf(job, resultsFor(notes, job, deps.selfUid, sentTo));
 }
 
 export interface RunJobInput {

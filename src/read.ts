@@ -100,13 +100,15 @@ function timeOf(value: FirestoreValue | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function rowOf(doc: unknown): LinkRow {
+function rowOf(doc: unknown) {
   const document = (doc ?? {}) as { name?: unknown; fields?: unknown; updateTime?: unknown };
   const name = typeof document.name === 'string' ? document.name : '';
   const fields = (document.fields && typeof document.fields === 'object'
     ? document.fields
     : {}) as Record<string, FirestoreValue | undefined>;
   return {
+    name,
+    createdAtRaw: fields.created_at?.timestampValue,
     id: name.slice(name.lastIndexOf('/') + 1),
     manifestEnc: stringOf(fields.manifest_enc),
     agent: stringOf(fields.agent),
@@ -236,6 +238,41 @@ export async function listItems(
     channel_name: nameFrom(channelKey, grant),
     items,
   };
+}
+
+/** Titles are sealed inside the manifest. Walk the channel in server order
+ *  and keep only the agent-authored notes needed by the caller. */
+export async function listAgentNotes(
+  ctx: SendContext, channel: string | undefined, titles: readonly string[],
+): Promise<ItemSummary[]> {
+  const grant = await readGrant(ctx, channel);
+  const key = channelKeyOf(ctx.identity, grant);
+  const notes: ItemSummary[] = [];
+  let after: { timestamp: string; name: string } | undefined;
+  for (;;) {
+    const docs = await queryLinks(ctx, grant, {
+      from: [{ collectionId: 'links' }],
+      orderBy: ['created_at', '__name__'].map(fieldPath => ({ field: { fieldPath }, direction: 'DESCENDING' })),
+      ...(after && { startAt: { before: false, values: [{ timestampValue: after.timestamp }, { referenceValue: after.name }] } }),
+      limit: MAX_LIMIT,
+    });
+    for (const doc of docs) {
+      const row = rowOf(doc);
+      if (!row.agent || !readable(row)) continue;
+      const manifest = openFor(key, row);
+      if (manifest?.kind !== 'text' || !titles.includes(manifest.title ?? manifest.name)) continue;
+      notes.push(summaryOf(row, manifest));
+    }
+    if (docs.length < MAX_LIMIT) return notes;
+
+    // Even a page with no readable notes has a position. Preserve Firestore's
+    // full timestamp and document name to break ties without skipping rows.
+    const last = rowOf(docs[docs.length - 1]);
+    if (typeof last.createdAtRaw !== 'string' || !last.createdAtRaw || !last.name || last.name === after?.name) {
+      throw new ZasError('internal', 0, 'Invalid channel pagination cursor');
+    }
+    after = { timestamp: last.createdAtRaw, name: last.name };
+  }
 }
 
 /** What a refused redeem means. Only a real refusal is the capability's fault.

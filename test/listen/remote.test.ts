@@ -24,7 +24,8 @@ class Fake {
   onSleep: (sent: Fake['sent']) => void = () => {};
   deps: RemoteDeps = {
     selfUid: 'me',
-    list: async () => this.notes,
+    listNotes: async (_channel, titles) => this.notes.filter(note => titles.includes(note.title)),
+    listRecent: async () => this.notes.slice(0, 50),
     send: async (n) => { this.sent.push(n); return 'item-1'; },
     now: () => this.now,
     sleep: async (ms) => { this.now += ms; this.onSleep(this.sent); },
@@ -40,6 +41,21 @@ class Fake {
 }
 
 describe('remote: the listeners on a channel', () => {
+  it('routes and verifies with a buried card, and refuses an older conflicting claim', async () => {
+    const f = new Fake();
+    const noise = Array.from({ length: 50 }, () => ({ title: 'update', by_agent: false, created_at: '' }));
+    f.notes = [...noise, cardNote(card())];
+    expect(await listListeners(f.deps, 'jobs')).toMatchObject([{ machine: 'win-box' }]);
+    const sent = await runJob(f.deps, { prompt: 'hello', channel: 'jobs', wait_seconds: 0 });
+    f.answer('done', { result: 'Hi.' });
+    expect(await jobResult(f.deps, 'jobs', sent.job)).toMatchObject({ status: 'done', result: 'Hi.' });
+
+    f.notes.push(...noise, cardNote(card({ listener: 'other' })));
+    await expect(runJob(f.deps, { prompt: 'hello', channel: 'jobs' })).rejects.toThrow(/two agents/);
+    expect(f.sent).toHaveLength(1);
+    expect(await jobResult(f.deps, 'jobs', sent.job)).toMatchObject({ status: 'sent', final: false });
+  });
+
   it('reads the newest note of each machine, and only notes an agent sent', async () => {
     const f = new Fake();
     f.notes = [
