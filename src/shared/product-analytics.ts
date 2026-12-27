@@ -623,7 +623,7 @@ const dropoffRefusal = oneOf(
   'too_many_files', 'paused', 'closed', 'key_mismatch', 'network', 'other',
 );
 const pedidoRefusal = oneOf('try_later', 'file_too_large', 'too_many_files', 'ended', 'pedido_full', 'key_mismatch', 'network', 'other');
-const marketingSurface = oneOf('home', 'plans', 'enterprise', 'app', 'clipboard_guide', 'ai_files', 'claude_code', 'what_is', 'partners', 'partner_terms');
+const marketingSurface = oneOf('home', 'download', 'plans', 'enterprise', 'app', 'clipboard_guide', 'ai_files', 'claude_code', 'what_is', 'partners', 'partner_terms');
 
 /** The ten demos on /universal-clipboard, named apart from their files and
  *  from the section ids, which differ by language. */
