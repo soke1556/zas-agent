@@ -515,6 +515,10 @@ zas-agent listen init|check|status|stop|unblock|example [--profile <name>]
 zas-agent listen [--profile <name>]
 ```
 
+## Try it on Glama
+
+[![soke1556/zas-agent MCP server](https://glama.ai/mcp/servers/soke1556/zas-agent/badges/card.svg)](https://glama.ai/mcp/servers/soke1556/zas-agent)
+
 ## Development
 
 ```
