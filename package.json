@@ -1,11 +1,11 @@
 {
   "name": "zas-agent",
-  "version": "0.14.2",
+  "version": "0.14.3",
   "description": "MCP server that lets a coding agent send files and notes into your Zas channels, and send or receive files live through Directo.",
   "type": "module",
   "license": "MIT",
   "author": "Sebastian Fernandez Quezada",
-  "homepage": "https://github.com/soke1556/zas-agent#readme",
+  "homepage": "https://zas.red",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/soke1556/zas-agent.git"

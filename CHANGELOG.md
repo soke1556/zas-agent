@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-28
+
+### Changed
+
+- The package home page is https://zas.red. No code change.
+
 ## [0.14.2] - 2026-12-27
 
 ### Changed
@@ -533,7 +539,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two separate identities that cannot read each other's keys.
 - Install snippets for Claude Code and Codex, printed by `zas-agent pair`.
 
-[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/soke1556/zas-agent/compare/v0.14.3...HEAD
+[0.14.3]: https://github.com/soke1556/zas-agent/compare/v0.14.2...v0.14.3
 [0.14.2]: https://github.com/soke1556/zas-agent/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/soke1556/zas-agent/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/soke1556/zas-agent/compare/v0.13.3...v0.14.0
