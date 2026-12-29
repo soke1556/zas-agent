@@ -9,6 +9,8 @@ read items back out of them.
 [![CodeQL](https://github.com/soke1556/zas-agent/actions/workflows/codeql.yml/badge.svg)](https://github.com/soke1556/zas-agent/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/soke1556/zas-agent/badge)](https://scorecard.dev/viewer/?uri=github.com/soke1556/zas-agent)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-soke1556-zas-agent-bedc75d0/badge.svg)](https://www.tensorblock.co/mcp/servers/github-soke1556-zas-agent-bedc75d0)
+
 
 ## What is Zas
 
